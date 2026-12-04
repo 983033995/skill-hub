@@ -31,6 +31,7 @@ export type {
   SkillAuditSummary,
 } from "./audit.js";
 export { inspectTakeover } from "./takeover.js";
+export { inspectSourceReport, validateReportName } from "./source-report.js";
 export { manageSkills, MANAGED_LOCK_FILENAME } from "./managed.js";
 export type {
   ManagedAction,

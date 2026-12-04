@@ -1,0 +1,439 @@
+import { execFile } from "node:child_process";
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  readlink,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { buildCatalog, hashSkillTree, parseSkillMd, writeCatalog } from "@skill-hub/core";
+
+const exec = promisify(execFile);
+const cliPath = fileURLToPath(new URL("../../apps/cli/dist/index.js", import.meta.url));
+let root: string;
+let home: string;
+let canonical: string;
+let upstream: string;
+let agent: string;
+let lockedHash: string;
+let lockPath: string;
+
+async function snapshot(file: string): Promise<unknown> {
+  const st = await lstat(file);
+  if (st.isSymbolicLink()) return [file, await readlink(file)];
+  if (st.isDirectory())
+    return Promise.all((await readdir(file)).sort().map((name) => snapshot(path.join(file, name))));
+  return [file, await readFile(file, "utf8")];
+}
+
+async function cli(args: string[], json = true, nodeArgs: string[] = []) {
+  const env = {
+    ...process.env,
+    HOME: root,
+    SKILL_HUB_HOME: home,
+    SKILL_HUB_CONFIG: "",
+    SKILL_HUB_USAGE_LOG: path.join(root, "usage.jsonl"),
+    PATH: path.join(root, "bin"),
+  };
+  try {
+    const run = await exec(
+      process.execPath,
+      [...nodeArgs, cliPath, "source-report", ...args, ...(json ? ["--json"] : [])],
+      { env, timeout: 10000 },
+    );
+    return { code: 0, data: json ? JSON.parse(run.stdout) : run.stdout };
+  } catch (err) {
+    const error = err as { code: number; stdout: string };
+    return { code: error.code, data: json ? JSON.parse(error.stdout) : error.stdout };
+  }
+}
+
+// Each scenario starts several real Node CLI processes (each has its own 10s timeout).
+describe("compiled source-report CLI", { timeout: 30_000 }, () => {
+  beforeEach(async () => {
+    root = await realpath(await mkdtemp(path.join(tmpdir(), "hub-source-report-")));
+    home = path.join(root, "hub");
+    canonical = path.join(home, "skills", "demo");
+    upstream = path.join(root, "upstream", "demo");
+    agent = path.join(root, "agent");
+    await mkdir(canonical, { recursive: true });
+    await writeFile(
+      path.join(canonical, "SKILL.md"),
+      "---\nname: demo\ndescription: fixture\n---\nPRIVATE FIXTURE BODY\n",
+    );
+    await writeFile(path.join(canonical, "attachment"), "v1");
+    await cp(canonical, upstream, { recursive: true });
+    await mkdir(agent);
+    await mkdir(path.join(root, "bin"));
+    // A mistaken Git probe leaves evidence without making a network connection.
+    const git = path.join(root, "bin", "git");
+    await writeFile(git, '#!/bin/sh\necho invoked > "$HOME/git-invoked"\nexit 1\n');
+    await chmod(git, 0o755);
+    await writeFile(
+      path.join(home, "config.yaml"),
+      `version: 1\ncanonical_dir: ${home}/skills\nindex_dir: ${home}/index\nbackup_dir: ${home}/backups\nagents:\n  - id: example\n    skills_dir: ${agent}\n    enabled: true\nsources:\n  - id: fixture\n    path: ${root}/copies\n    enabled: true\n    scope: project\n`,
+    );
+    await writeCatalog(
+      path.join(home, "catalog.json"),
+      buildCatalog([await parseSkillMd(path.join(canonical, "SKILL.md"))]),
+    );
+    lockedHash = await hashSkillTree(canonical);
+    lockPath = path.join(home, "managed-lock.json");
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 1,
+        skills: {
+          demo: {
+            type: "local",
+            path: path.dirname(upstream),
+            subpath: "demo",
+            treeHash: lockedHash,
+          },
+        },
+      }),
+    );
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("separates runtime, agent copies, local edits and upstream loss without writing state", async () => {
+    await cp(canonical, path.join(agent, "demo"), { recursive: true });
+    await writeFile(path.join(agent, "demo", "attachment"), "separate agent edit");
+    await mkdir(path.join(root, "copies"));
+    await symlink(canonical, path.join(root, "copies", "demo"));
+    await symlink(path.join(root, "dangling"), path.join(agent, "unrelated"));
+    let report = await cli(["demo"]);
+    expect(report).toMatchObject({
+      code: 0,
+      data: {
+        runtime: { readable: true, actual: path.join(canonical, "SKILL.md") },
+        copies: { conflict: true },
+        managed: {
+          localStatus: "clean",
+          lockStatus: "present",
+          upstreamStatus: "unchanged",
+          applyBlocked: false,
+        },
+      },
+    });
+    expect(report.data.copies.items).toEqual(
+      expect.arrayContaining([expect.objectContaining({ status: "hub_link", role: "source" })]),
+    );
+    await writeFile(path.join(canonical, "attachment"), "my edit");
+    await writeFile(path.join(upstream, "attachment"), "upstream edit");
+    expect(await cli(["demo"])).toMatchObject({
+      data: {
+        managed: {
+          localStatus: "modified",
+          upstreamStatus: "changed",
+          updateAvailable: true,
+          applyBlocked: true,
+        },
+      },
+    });
+    await rm(upstream, { recursive: true });
+    const before = await snapshot(root);
+    report = await cli(["demo"]);
+    expect(report).toMatchObject({
+      code: 3,
+      data: {
+        runtime: { readable: true },
+        managed: {
+          localStatus: "modified",
+          sourceAvailability: "missing",
+          upstreamStatus: "unknown",
+          updateAvailable: null,
+          applyBlocked: true,
+        },
+        nextSteps: expect.arrayContaining([expect.stringContaining("migrate-source")]),
+      },
+    });
+    const human = await cli(["demo"], false);
+    expect(human.data).toContain("上游内容: unknown");
+    expect(human.data).not.toContain("PRIVATE FIXTURE BODY");
+    expect(JSON.stringify(report.data)).not.toContain("PRIVATE FIXTURE BODY");
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  it("leaves Git unchecked and the external tree unknown even with an identical manifest", async () => {
+    await symlink(upstream, path.join(agent, "demo"));
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 1,
+        skills: {
+          demo: {
+            type: "github",
+            url: "https://github.com/synthetic/fixture.git",
+            ref: "main",
+            commit: "a".repeat(40),
+            subpath: ".",
+            treeHash: lockedHash,
+          },
+        },
+      }),
+    );
+    const before = await snapshot(root);
+    const result = await cli(["demo"]);
+    expect(result).toMatchObject({
+      code: 0,
+      data: {
+        copies: {
+          conflict: null,
+          items: expect.arrayContaining([
+            expect.objectContaining({ status: "external_link", actual: upstream }),
+          ]),
+        },
+        managed: {
+          localStatus: "clean",
+          upstreamStatus: "unknown",
+          updateAvailable: null,
+          applyBlocked: true,
+        },
+      },
+    });
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  it("reports different same-name manifests across external links without walking their trees", async () => {
+    const outside = path.join(root, "outside");
+    const a = path.join(outside, "a");
+    const b = path.join(outside, "b");
+    await cp(canonical, a, { recursive: true });
+    await cp(canonical, b, { recursive: true });
+    const original = await readFile(path.join(canonical, "SKILL.md"), "utf8");
+    await writeFile(
+      path.join(b, "SKILL.md"),
+      original.replace("PRIVATE FIXTURE BODY", "other body"),
+    );
+    await writeFile(path.join(b, "attachment"), "different attachment");
+    await mkdir(path.join(root, "copies"));
+    await symlink(a, path.join(agent, "demo"));
+    await symlink(b, path.join(root, "copies", "demo"));
+    await rm(upstream, { recursive: true });
+
+    // Record any attempted external directory listing even if the CLI catches its failure.
+    const guard = path.join(root, "guard.cjs");
+    await writeFile(
+      guard,
+      `const fs = require("node:fs");
+const original = fs.promises.readdir;
+fs.promises.readdir = async function (dir, ...args) {
+  const real = fs.realpathSync(dir);
+  if (real.startsWith(${JSON.stringify(outside + path.sep)})) {
+    fs.writeFileSync(${JSON.stringify(path.join(root, "unexpected-directory-list"))}, real);
+    throw Error("unexpected directory traversal");
+  }
+  return original.call(this, dir, ...args);
+};
+require("node:module").syncBuiltinESMExports();`,
+    );
+    const nodeArgs = ["--require", guard];
+    const before = await snapshot(root);
+    const result = await cli(["demo"], true, nodeArgs);
+    expect(result).toMatchObject({
+      code: 3,
+      data: {
+        runtime: { readable: true },
+        copies: { conflict: true, conflictBasis: "SKILL.md" },
+        managed: { localStatus: "clean", sourceAvailability: "missing", applyBlocked: true },
+      },
+    });
+    const byRole = (role: string) =>
+      result.data.copies.items.find((item: { role: string }) => item.role === role);
+    expect(byRole("agent")).toMatchObject({
+      status: "external_link",
+      actual: a,
+      manifestHash: result.data.runtime.hash,
+    });
+    expect(byRole("source")).toMatchObject({
+      status: "external_link",
+      actual: b,
+      manifestHash: expect.stringMatching(/^sha256:/),
+    });
+    expect(byRole("source").manifestHash).not.toBe(byRole("agent").manifestHash);
+    expect(byRole("source").treeHash).toBeUndefined();
+    const human = (await cli(["demo"], false, nodeArgs)).data;
+    expect(human).toContain("同名副本冲突=true（SKILL.md 文件内容不同）");
+    expect(human).toContain(`${b}  SKILL.md 与基准不同`);
+    expect(human).not.toContain("other body");
+    expect(await snapshot(root)).toEqual(before);
+
+    await writeFile(path.join(b, "SKILL.md"), original);
+    // A catalog path may independently resolve directly to the same external directory.
+    await writeCatalog(path.join(home, "catalog.json"), buildCatalog([await parseSkillMd(path.join(b, "SKILL.md"))]));
+    const equal = await cli(["demo"], true, nodeArgs);
+    expect(equal.data).toMatchObject({
+      copies: { conflict: null, conflictBasis: null },
+      nextSteps: expect.arrayContaining([expect.stringContaining("不能证明附件一致")]),
+    });
+    await expect(lstat(path.join(root, "unexpected-directory-list"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it.each(["wrong name", "missing name", "symlink", "oversize", "directory"])(
+    "does not infer external conflict from an ineligible manifest: %s",
+    async (kind) => {
+      const outside = path.join(root, "outside", "demo");
+      await mkdir(outside, { recursive: true });
+      await symlink(outside, path.join(agent, "demo"));
+      const file = path.join(outside, "SKILL.md");
+      const text = "---\nname: demo\ndescription: fixture\n---\nDIFFERENT\n";
+      if (kind === "symlink") await symlink(path.join(upstream, "SKILL.md"), file);
+      else if (kind === "directory") await mkdir(file);
+      else
+        await writeFile(
+          file,
+          kind === "wrong name"
+            ? text.replace("name: demo", "name: other")
+            : kind === "missing name"
+              ? text.replace("name: demo\n", "")
+              : text.padEnd(1024 * 1024 + 1, "a"),
+        );
+      const result = await cli(["demo"]);
+      expect(result.data.copies).toMatchObject({ conflict: null, conflictBasis: null });
+      const item = result.data.copies.items.find((i: { role: string }) => i.role === "agent");
+      expect(item).toMatchObject({ status: "external_link", issue: expect.any(String) });
+      expect(item.manifestHash).toBeUndefined();
+      expect(JSON.stringify(result.data)).not.toContain("DIFFERENT");
+    },
+  );
+
+  it("uses the recorded runtime path, retains lock evidence for unreadable skills and distinguishes absent locks", async () => {
+    await cp(canonical, path.join(root, "recorded"), { recursive: true });
+    const meta = await parseSkillMd(path.join(root, "recorded", "SKILL.md"));
+    await writeCatalog(path.join(home, "catalog.json"), buildCatalog([meta]));
+    await rm(canonical, { recursive: true });
+    expect(await cli(["demo"])).toMatchObject({
+      data: {
+        runtime: { readable: true, path: meta.path },
+        managed: { localStatus: "missing", applyBlocked: true },
+      },
+    });
+    await rm(meta.path, { recursive: true });
+    expect(await cli(["demo"])).toMatchObject({
+      code: 3,
+      data: {
+        runtime: { readable: false, path: meta.path },
+        managed: { lockStatus: "present", upstreamStatus: "unchanged" },
+      },
+    });
+    await writeFile(lockPath, "{broken");
+    expect(await cli(["demo"])).toMatchObject({
+      code: 3,
+      data: { managed: { lockStatus: "unknown", applyBlocked: true } },
+    });
+    await rm(lockPath);
+    expect(await cli(["unknown"])).toMatchObject({
+      code: 1,
+      data: {
+        runtime: { readable: false },
+        copies: { conflict: null },
+        managed: { lockStatus: "unmanaged", updateAvailable: null },
+      },
+    });
+  });
+
+  it("reports a clean target and rejects write flags, unsafe names and multiple targets", async () => {
+    expect(await cli(["demo"])).toMatchObject({
+      code: 0,
+      data: {
+        copies: { conflict: false },
+        managed: { sourceAvailability: "present", updateAvailable: false, applyBlocked: false },
+      },
+    });
+    for (const args of [
+      [],
+      ["demo", "other"],
+      ["demo,other"],
+      ["../demo"],
+      ["demo", "--apply"],
+      ["demo", "--catalog"],
+    ]) {
+      expect(await cli(args)).toMatchObject({ code: 3, data: { code: "E_CONFIG" } });
+    }
+  });
+
+  it("does not scan siblings when runtime fallback would need the entire store", async () => {
+    await rm(path.join(home, "catalog.json"));
+    await symlink(upstream, path.join(home, "skills", "unrelated"));
+    const before = await snapshot(root);
+    expect(await cli(["demo"])).toMatchObject({
+      code: 3,
+      data: {
+        catalog: { status: "missing" },
+        runtime: { readable: null, path: null },
+        managed: { localStatus: "clean", upstreamStatus: "unchanged" },
+      },
+    });
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  it("does not confuse an invalid descriptor with an unreadable body or an unknown tree hash", async () => {
+    await writeFile(path.join(canonical, "SKILL.md"), "local note without frontmatter");
+    const lock = JSON.parse(await readFile(lockPath, "utf8"));
+    lock.skills.other = { type: "malformed sibling" };
+    await writeFile(lockPath, JSON.stringify(lock));
+    expect(await cli(["demo"])).toMatchObject({
+      code: 3,
+      data: {
+        runtime: { readable: true },
+        copies: { conflict: null },
+        managed: {
+          lockStatus: "present",
+          localStatus: "modified",
+          upstreamStatus: "unchanged",
+          applyBlocked: true,
+        },
+      },
+    });
+  });
+
+  it("distinguishes broken links, wrong Hub targets and a proven difference amid an unknown copy", async () => {
+    const peer = path.join(home, "skills", "peer");
+    await mkdir(peer);
+    const projection = path.join(agent, "demo");
+    await symlink(peer, projection);
+    await cp(canonical, path.join(root, "copies", "demo"), { recursive: true });
+    await writeFile(path.join(root, "copies", "demo", "attachment"), "different");
+    expect(await cli(["demo"])).toMatchObject({
+      data: {
+        copies: {
+          conflict: true,
+          items: expect.arrayContaining([
+            expect.objectContaining({ role: "agent", status: "wrong_target", actual: peer }),
+          ]),
+        },
+        managed: { localStatus: "clean", applyBlocked: false },
+      },
+    });
+    await rm(peer, { recursive: true });
+    expect(await cli(["demo"])).toMatchObject({
+      code: 3,
+      data: {
+        copies: {
+          conflict: true,
+          items: expect.arrayContaining([
+            expect.objectContaining({ role: "agent", status: "broken_link" }),
+          ]),
+        },
+      },
+    });
+  });
+});

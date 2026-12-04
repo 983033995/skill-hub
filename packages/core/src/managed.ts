@@ -471,7 +471,7 @@ async function rejectCanonicalGitMetadata(
   await visit(root, new Set());
 }
 
-async function inspectCanonicalSkill(
+export async function inspectCanonicalSkill(
   canonicalRoot: string,
   name: string,
 ): Promise<ExistingSkill | undefined> {
@@ -802,17 +802,17 @@ function validateManagedSourceLock(name: string, value: unknown): ManagedSourceL
   };
 }
 
-async function readManagedLock(stateRoot: string): Promise<ManagedLockFile> {
+export async function readManagedLock(stateRoot: string, onlyName?: string): Promise<ManagedLockFile> {
   const lockPath = safeChild(stateRoot, MANAGED_LOCK_FILENAME, "managed lock");
   try {
-    return await readManagedLockFile(lockPath, "managed lock");
+    return await readManagedLockFile(lockPath, "managed lock", onlyName);
   } catch (error) {
     if (isErrno(error, "ENOENT")) return { version: 1, skills: {} };
     throw error;
   }
 }
 
-async function readManagedLockFile(filePath: string, label: string): Promise<ManagedLockFile> {
+async function readManagedLockFile(filePath: string, label: string, onlyName?: string): Promise<ManagedLockFile> {
   const info = await lstat(filePath);
   if (info.isSymbolicLink() || !info.isFile()) {
     throw configError(`${label} 不能是 symlink 或目录`, { path: filePath });
@@ -843,6 +843,7 @@ async function readManagedLockFile(filePath: string, label: string): Promise<Man
   }
   const skills: Record<string, ManagedSourceLock> = {};
   for (const [name, source] of Object.entries(root.skills as Record<string, unknown>)) {
+    if (onlyName !== undefined && name !== onlyName) continue;
     skills[name] = validateManagedSourceLock(name, source);
   }
   return { version: 1, skills };
@@ -931,7 +932,7 @@ function canonicalMeta(meta: SkillMeta, destination: string, source: ManagedSour
   };
 }
 
-async function sourceForLockedSkill(
+export async function sourceForLockedSkill(
   name: string,
   lock: ManagedSourceLock,
   resolveCheckout: typeof checkoutGithub = checkoutGithub,

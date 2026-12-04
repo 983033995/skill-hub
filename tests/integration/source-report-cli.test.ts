@@ -276,7 +276,10 @@ require("node:module").syncBuiltinESMExports();`,
 
     await writeFile(path.join(b, "SKILL.md"), original);
     // A catalog path may independently resolve directly to the same external directory.
-    await writeCatalog(path.join(home, "catalog.json"), buildCatalog([await parseSkillMd(path.join(b, "SKILL.md"))]));
+    await writeCatalog(
+      path.join(home, "catalog.json"),
+      buildCatalog([await parseSkillMd(path.join(b, "SKILL.md"))]),
+    );
     const equal = await cli(["demo"], true, nodeArgs);
     expect(equal.data).toMatchObject({
       copies: { conflict: null, conflictBasis: null },

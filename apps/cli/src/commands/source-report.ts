@@ -152,7 +152,7 @@ export async function runSourceReport(options: {
     managed,
     nextSteps,
   };
-  const reference = copies.items.find(i => i.manifestHash);
+  const reference = copies.items.find((i) => i.manifestHash);
   if (options.json) printJson(report);
   else
     printLines([
@@ -161,7 +161,9 @@ export async function runSourceReport(options: {
       `  来源记录: ${entry?.provenance?.sourceRef ?? entry?.source ?? "unknown"}`,
       `  runtime: ${runtime.readable === null ? "unknown" : runtime.readable ? "readable" : "unreadable"}  ${runtime.actual ?? runtime.path ?? "unknown"}${runtime.issue ? "  " + runtime.issue : ""}`,
       `  同名副本冲突=${copies.conflict ?? "unknown"}${copies.conflictBasis === "SKILL.md" ? "（SKILL.md 文件内容不同）" : copies.conflictBasis === "tree" ? "（完整目录树不同）" : ""}`,
-      ...(reference ? [`  SKILL.md 比较基准：${reference.role}:${reference.id}  ${reference.path}`] : []),
+      ...(reference
+        ? [`  SKILL.md 比较基准：${reference.role}:${reference.id}  ${reference.path}`]
+        : []),
       ...copies.items.map(
         (i) =>
           `    ${i.role}:${i.id} ${i.status}  ${i.path}${i.actual ? " → " + i.actual : ""}${i.manifestHash ? (i === reference ? "  基准" : i.manifestHash === reference?.manifestHash ? "  SKILL.md 与基准相同" : "  SKILL.md 与基准不同") : ""}${i.treeHash ? "  tree=" + i.treeHash : ""}${i.issue ? "  " + i.issue : ""}`,

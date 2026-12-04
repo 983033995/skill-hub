@@ -337,3 +337,11 @@
 |----|------|--------|-------|------|
 | NPM-022 | 发布0.2.2并按两项用户痛点更新README | done | codex | PR14合入、v0.2.2/OIDC40840168267成功；官方registry字节/固定prefix安装验收，四入口无HTTP |
 | CLIENT-022 | 六客户端改用npm并开启usage | done | codex | 六端配置+OpenCode包装器备份后改用npm；六套精确配置SDK search/read/files+12条usage通过，Cursor/OpenCode原生连接、Qoder/DSH新进程；Codex旧聊天/WorkBuddy桌面需重载，未声称模型采用 |
+
+## 本机常用工作流升级（2026-12-04）
+
+| ID | 工作 | 状态 |
+|---|---|---|
+| P27-01 | 高频中文意图召回及独立改写验收 | done（两组常用任务达到预设门槛；既有 v1 草案不退步） |
+| P27-02 | 单技能只读来源与副本报告 | done（CLI、合成回归及本机只读校验） |
+| P27-03 | Codex/Antigravity 分层任务回执 | blocked（两端 CLI 工位的业务回归未通过；与候选 SDK 协议验收分开） |

@@ -138,7 +138,8 @@ async function inspectCopy(
     if (!info.isDirectory()) return { ...location, status: "blocked", issue: "不是 Skill 目录" };
     // A directory occupying the name may be unrelated. Do not hash it as a skill.
     const actual = await realpath(location.path);
-    const manifestOnly = location.role === "recorded" && !isPathInside(actual, await canonicalRoot(canonicalDir));
+    const manifestOnly =
+      location.role === "recorded" && !isPathInside(actual, await canonicalRoot(canonicalDir));
     const manifestHash = await inspectManifest(name, actual, manifestOnly);
     const directory = { ...location, status: "directory" as const, actual, manifestHash };
     // The catalog records a runtime path, not permission to walk an arbitrary external tree.

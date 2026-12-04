@@ -55,7 +55,8 @@ export class Bm25Router implements RouterEngine {
       if (local?.length) {
         const declared = new Set(tokenize((meta.keywords ?? []).join(" ")));
         for (const term of tokenize(local.join(" "))) {
-          if (!declared.has(term)) tf.set(term, (tf.get(term) ?? 0) + 3);
+          // Private hints sit between descriptions (1) and author keywords (3).
+          if (!declared.has(term)) tf.set(term, (tf.get(term) ?? 0) + 1.5);
         }
       }
       for (const term of tf.keys()) {

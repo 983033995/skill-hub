@@ -36,6 +36,7 @@ import {
 import { routeWithProfile, type RouteWithProfileResult } from "./factory.js";
 import { inspectBm25Index } from "./index-store.js";
 import { skillRead } from "./runtime.js";
+import { loadLocalKeywords } from "./local-keywords.js";
 import { observeSearch } from "./usage.js";
 import { loadTaxonomy, OTHER_TAG, tagSkill, type SkillTag } from "./taxonomy.js";
 
@@ -163,8 +164,17 @@ async function searchSkills(options: {
     options.profile ||
     (options.scope && (Array.isArray(options.scope) ? options.scope.length : true)),
   );
+  const localKeywords =
+    engine === "bm25" && process.env.SKILL_HUB_BM25_KEYWORDS
+      ? await loadLocalKeywords(process.env.SKILL_HUB_BM25_KEYWORDS)
+      : undefined;
+  const usesLocalKeywords = Boolean(
+    !/^[\u4e00-\u9fff]$/.test(options.query.trim()) &&
+    localKeywords?.size &&
+    skills.some((s) => localKeywords.has(s.name)),
+  );
   const canUsePersistent = Boolean(
-    inspection?.fresh && inspection.router && !hasFilteredCandidates,
+    inspection?.fresh && inspection.router && !hasFilteredCandidates && !usesLocalKeywords,
   );
 
   const routed = await routeWithProfile({
@@ -175,6 +185,7 @@ async function searchSkills(options: {
     profilesDir: options.profilesDir,
     engine,
     skills,
+    localKeywords: usesLocalKeywords ? localKeywords : undefined,
     prebuiltEngine: canUsePersistent ? (inspection?.router ?? undefined) : undefined,
   });
 
@@ -198,8 +209,9 @@ async function searchSkills(options: {
     indexRebuildRecommended,
     indexSource,
     indexReason:
-      inspection?.reason ??
-      (engine === "bm25" ? "未检查持久化索引" : `engine=${engine} 不使用 bm25 artifact`),
+      (usesLocalKeywords ? "已应用本地 BM25 检索词，仅在内存构建；" : "") +
+      (inspection?.reason ??
+        (engine === "bm25" ? "未检查持久化索引" : `engine=${engine} 不使用 bm25 artifact`)),
     query: options.query,
     top_k: topK,
     tag: tagFilter,

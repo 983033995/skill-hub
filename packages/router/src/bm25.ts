@@ -21,7 +21,14 @@ export class Bm25Router implements RouterEngine {
   private readonly k1: number;
   private readonly b: number;
 
-  constructor(options?: { k1?: number; b?: number }) {
+  private readonly localKeywords?: ReadonlyMap<string, readonly string[]>;
+
+  constructor(options?: {
+    k1?: number;
+    b?: number;
+    localKeywords?: ReadonlyMap<string, readonly string[]>;
+  }) {
+    this.localKeywords = options?.localKeywords;
     this.k1 = options?.k1 ?? 1.2;
     this.b = options?.b ?? 0.75;
   }
@@ -36,7 +43,7 @@ export class Bm25Router implements RouterEngine {
       for (const [text, weight] of [
         [meta.name, 3],
         [meta.description, 1],
-        [(meta.keywords ?? []).join(" "), 3],
+        [this.keywordText(meta), 3],
       ] as const) {
         for (const term of tokenize(text)) {
           tf.set(term, (tf.get(term) ?? 0) + weight);
@@ -53,8 +60,13 @@ export class Bm25Router implements RouterEngine {
     this.avgdl = this.docs.length > 0 ? totalLen / this.docs.length : 0;
   }
 
+  private keywordText(meta: SkillMeta): string {
+    return [...(meta.keywords ?? []), ...(this.localKeywords?.get(meta.name) ?? [])].join(" ");
+  }
+
   /** 将 BM25 运行时状态转换为可落盘、可重新加载的 JSON artifact。 */
   toArtifact(): Bm25IndexArtifact {
+    if (this.localKeywords?.size) throw new Error("本地检索词仅用于内存路由，不可写入共享索引");
     return {
       version: 2,
       engine: "bm25",
@@ -109,7 +121,7 @@ export class Bm25Router implements RouterEngine {
       singleChar
         ? (meta.name.includes(singleChar) ? 3 : 0) +
           (meta.description.includes(singleChar) ? 1 : 0) +
-          ((meta.keywords ?? []).some((keyword) => keyword.includes(singleChar)) ? 3 : 0)
+          (this.keywordText(meta).includes(singleChar) ? 3 : 0)
         : 0;
     const singleCharDf = singleChar
       ? this.docs.filter((doc) => singleCharFrequency(doc.meta) > 0).length
@@ -134,7 +146,7 @@ export class Bm25Router implements RouterEngine {
 
         if (doc.meta.name.includes(term) || tokenize(doc.meta.name).includes(term)) {
           reasons.push(`name_token:${term}`);
-        } else if (tokenize((doc.meta.keywords ?? []).join(" ")).includes(term)) {
+        } else if (tokenize(this.keywordText(doc.meta)).includes(term)) {
           reasons.push(`keyword_hit:${term}`);
         } else {
           reasons.push(`desc_hit:${term}`);

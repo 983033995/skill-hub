@@ -74,6 +74,12 @@ describe("persistent index freshness", () => {
       expect(ambiguous.results).toEqual([]);
       await writeFile(file, "{");
       await expect(skillSearch(query)).rejects.toMatchObject({ code: "E_CONFIG" });
+      const linked = path.join(dir, "linked-terms.json");
+      await symlink(file, linked);
+      for (const invalid of [linked, "relative.json"]) {
+        vi.stubEnv("SKILL_HUB_BM25_KEYWORDS", invalid);
+        await expect(skillSearch(query)).rejects.toMatchObject({ code: "E_CONFIG" });
+      }
       // Even a broken private file must not affect a different engine.
       expect((await skillSearch({ ...query, engine: "hybrid" })).results).toEqual([]);
     } finally {

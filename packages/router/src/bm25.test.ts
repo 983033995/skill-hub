@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SkillMeta } from "@skill-hub/core";
-import { createBm25Router } from "./bm25.js";
+import { Bm25Router, createBm25Router } from "./bm25.js";
 
 const skills: SkillMeta[] = [
   {
@@ -45,6 +45,25 @@ describe("Bm25Router", () => {
     expect(hits[0]!.name).toBe("frontend-design");
   });
 
+  it("does not penalize an original-language query when private terms are unrelated", async () => {
+    const terms = [
+      "核验页面",
+      ...Array.from({ length: 80 }, (_, i) => "标签" + String.fromCodePoint(0x4e00 + i)),
+    ];
+    const base = createBm25Router();
+    const personal = new Bm25Router({ localKeywords: new Map([["browser-tool", terms]]) });
+    const docs = [
+      { ...skills[0]!, name: "browser-tool", description: "browse pages" },
+      { ...skills[1]!, name: "notes", description: "browser notes" },
+      ...Array.from({ length: 12 }, (_, i) => ({ ...skills[2]!, name: "sample-" + i })),
+    ];
+    for (const router of [base, personal]) await router.build(docs);
+    expect(await personal.query({ text: "browser" })).toEqual(
+      await base.query({ text: "browser" }),
+    );
+    expect((await personal.query({ text: "核验页面" }))[0]?.name).toBe("browser-tool");
+    expect(() => personal.toArtifact()).toThrow();
+  });
   it("round-trips a persistent artifact", async () => {
     const built = createBm25Router();
     await built.build(skills);

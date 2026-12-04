@@ -43,16 +43,24 @@ export class Bm25Router implements RouterEngine {
       for (const [text, weight] of [
         [meta.name, 3],
         [meta.description, 1],
-        [this.keywordText(meta), 3],
+        [(meta.keywords ?? []).join(" "), 3],
       ] as const) {
         for (const term of tokenize(text)) {
           tf.set(term, (tf.get(term) ?? 0) + weight);
         }
       }
+      // Private vocabulary is a search hint, not extra document content.
+      const length = [...tf.values()].reduce((sum, weight) => sum + weight, 0) || 1;
+      const local = this.localKeywords?.get(meta.name);
+      if (local?.length) {
+        const declared = new Set(tokenize((meta.keywords ?? []).join(" ")));
+        for (const term of tokenize(local.join(" "))) {
+          if (!declared.has(term)) tf.set(term, (tf.get(term) ?? 0) + 3);
+        }
+      }
       for (const term of tf.keys()) {
         this.df.set(term, (this.df.get(term) ?? 0) + 1);
       }
-      const length = [...tf.values()].reduce((sum, weight) => sum + weight, 0) || 1;
       this.docs.push({ meta, tf, length });
       totalLen += length;
     }
@@ -121,7 +129,7 @@ export class Bm25Router implements RouterEngine {
       singleChar
         ? (meta.name.includes(singleChar) ? 3 : 0) +
           (meta.description.includes(singleChar) ? 1 : 0) +
-          (this.keywordText(meta).includes(singleChar) ? 3 : 0)
+          ((meta.keywords ?? []).some((keyword) => keyword.includes(singleChar)) ? 3 : 0)
         : 0;
     const singleCharDf = singleChar
       ? this.docs.filter((doc) => singleCharFrequency(doc.meta) > 0).length

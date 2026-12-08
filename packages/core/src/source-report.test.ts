@@ -1,4 +1,14 @@
-import { lstat, mkdir, mkdtemp, open, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -100,8 +110,7 @@ describe("inspectManifest identity checks", () => {
       async open(filePath, flags) {
         if (!swappedFile && filePath === path.join(copyDir, "SKILL.md")) {
           swappedFile = true;
-          await rm(filePath);
-          await writeFile(filePath, swappedBody);
+          await rename(path.join(altDir, "SKILL.md"), filePath);
         }
         return open(filePath, flags);
       },

@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 (2026-12-08)
 
-- Add opt-in local BM25 keywords for task descriptions in another language, without editing installed Skills or rebuilding their catalog.
-- Add the offline `source-report <name>` CLI to compare runtime readability, copies and managed-source status.
+- Add opt-in local BM25 keywords (`SKILL_HUB_BM25_KEYWORDS`) for task descriptions in another language without editing installed Skills or rebuilding their catalog, forward the variable in `scripts/opencode-hub.mjs`, build BM25 indexes atomically, and report actual keyword usage cleanly without leaking private terms into exportable artifacts.
+- Add the offline `skill-hub source-report <name> [--catalog <path>] [--json]` CLI to compare runtime readability, agent/source copies, managed locks and root `.git` safety with single-snapshot `bigint` handle/identity verification and safely shell-quoted next-step commands.
 
 ## 0.2.2 (2026-10-29)
 

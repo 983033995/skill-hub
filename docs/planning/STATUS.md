@@ -1,6 +1,6 @@
 # Current status
 
-Updated: 2026-10-29 · Version: 0.2.2 published on npm via GitHub Actions OIDC
+Updated: 2026-12-08 · Version: 0.2.3 prepared for npm via GitHub Actions OIDC
 
 The [2026-10-26 completion review](COMPLETION_REVIEW_20261026.md) records the source/test/documentation audit and remaining acceptance gaps.
 

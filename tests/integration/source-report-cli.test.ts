@@ -747,6 +747,71 @@ require("node:module").syncBuiltinESMExports();`,
     );
   });
 
+  it("shell-quotes --catalog paths containing spaces or single quotes in nextSteps", async () => {
+    const defaultCatalogPath = path.join(home, "catalog.json");
+    const validCatalog = JSON.parse(await readFile(defaultCatalogPath, "utf8")) as {
+      version: number;
+      updatedAt: string;
+      skills: Record<string, Record<string, unknown>>;
+    };
+    const env = {
+      ...process.env,
+      HOME: root,
+      SKILL_HUB_HOME: home,
+      SKILL_HUB_CONFIG: "",
+      SKILL_HUB_USAGE_LOG: path.join(root, "usage.jsonl"),
+      PATH: path.join(root, "bin"),
+    };
+
+    for (const [folderName, expectedQuotedSuffix] of [
+      ["folder with space", "folder with space/catalog.json'"],
+      ["it's a folder", "it'\\''s a folder/catalog.json'"],
+    ] as const) {
+      const dir = path.join(root, folderName);
+      const customCatalog = path.join(dir, "catalog.json");
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        customCatalog,
+        JSON.stringify({
+          version: 1,
+          updatedAt: validCatalog.updatedAt,
+          skills: {
+            demo: {
+              ...validCatalog.skills.demo,
+              path: path.join(dir, "missing-skill"),
+            },
+          },
+        }),
+      );
+
+      const report = await cli(["demo", "--catalog", customCatalog]);
+      expect(report.data).toMatchObject({
+        catalog: { status: "present", defaultStatus: "present" },
+        runtime: { readable: false },
+      });
+      const step = report.data.nextSteps.find((item: string) => item.includes("用 read "));
+      expect(step).toBeDefined();
+      expect(step).toContain(expectedQuotedSuffix);
+      const cmdMatch = step.match(/read .* --max-chars 1/);
+      expect(cmdMatch).not.toBeNull();
+
+      let parsed: Record<string, unknown>;
+      try {
+        const res = await exec(
+          "/bin/sh",
+          ["-c", `exec "$0" "$1" ${cmdMatch![0]} --json`, process.execPath, cliPath],
+          { env, timeout: 10000 },
+        );
+        parsed = JSON.parse(res.stdout) as Record<string, unknown>;
+      } catch (err) {
+        const failure = err as { stdout: string };
+        parsed = JSON.parse(failure.stdout) as Record<string, unknown>;
+      }
+      expect(parsed.code).not.toBe("E_CONFIG");
+      expect(["E_PATH", "E_NOT_FOUND"]).toContain(parsed.code);
+    }
+  });
+
   it("returns the exact file path and hash from the same runtime read even if symlink swaps or disappears after close", async () => {
     const runtimeHolder = path.join(root, "runtime-holder");
     const targetA = path.join(root, "target-a");

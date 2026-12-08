@@ -72,6 +72,9 @@ try {
           ...(process.env.SKILL_HUB_USAGE_LOG !== undefined
             ? { SKILL_HUB_USAGE_LOG: process.env.SKILL_HUB_USAGE_LOG }
             : {}),
+          ...(process.env.SKILL_HUB_BM25_KEYWORDS !== undefined
+            ? { SKILL_HUB_BM25_KEYWORDS: process.env.SKILL_HUB_BM25_KEYWORDS }
+            : {}),
         },
       },
     },

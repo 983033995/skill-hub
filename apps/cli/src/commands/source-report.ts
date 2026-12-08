@@ -96,6 +96,7 @@ async function inspectCatalogFile(
       issue: String(error),
     };
   }
+  let expected: CatalogBigIntStats = info;
   let dev: bigint | null = null;
   let ino: bigint | null = null;
   try {
@@ -113,6 +114,7 @@ async function inspectCatalogFile(
           issue: "catalog 必须是普通文件",
         };
       }
+      expected = targetInfo;
     } else if (!info.isFile()) {
       return {
         path: filePath,
@@ -140,6 +142,25 @@ async function inspectCatalogFile(
           catalog: null,
           code: "E_PATH",
           issue: "catalog 必须是普通文件",
+        };
+      }
+      const current = await fsOps.stat(filePath, { bigint: true }).catch(() => null);
+      if (
+        opened.dev !== expected.dev ||
+        opened.ino !== expected.ino ||
+        !current ||
+        !current.isFile() ||
+        current.dev !== opened.dev ||
+        current.ino !== opened.ino
+      ) {
+        return {
+          path: filePath,
+          dev: null,
+          ino: null,
+          status: "unknown",
+          catalog: null,
+          code: "E_PATH",
+          issue: "catalog 在读取期间发生变化",
         };
       }
       dev = opened.dev;
@@ -303,12 +324,15 @@ export async function runSourceReport(options: {
     recordedPath: runtime.path ?? undefined,
   });
 
+  const configPath = options.configPath ? resolveAbsolutePath(options.configPath) : undefined;
+  const configFlag = configPath ? ` --config ${quoteShellArg(configPath)}` : "";
+  const catalogFlag = options.catalogPath ? ` --catalog ${quoteShellArg(catalogPath)}` : "";
+
   const nextSteps: string[] = [];
   if (!runtime.readable) {
-    const readTarget = options.catalogPath
-      ? `${name} --catalog ${quoteShellArg(catalogPath)}`
-      : name;
-    nextSteps.push(`核对 catalog 记录路径及 SKILL.md；用 read ${readTarget} --max-chars 1 复查。`);
+    nextSteps.push(
+      `核对 catalog 记录路径及 SKILL.md；用 read ${name}${configFlag}${catalogFlag} --max-chars 1 复查。`,
+    );
   }
   if (copies.conflictBasis === "SKILL.md")
     nextSteps.push("按列出的路径核对 SKILL.md 与基准不同的版本，再选择要保留的副本。");
@@ -343,14 +367,14 @@ export async function runSourceReport(options: {
     nextSteps.push("默认 catalog 无效，会阻止 CLI update 预览；先核对或重建默认 catalog。");
   if (managed.sourceAvailability === "missing")
     nextSteps.push(
-      `恢复锁定的本地路径；若已移动，可预览 migrate-source ${name} --source <同内容的新路径>。`,
+      `恢复锁定的本地路径；若已移动，可预览 migrate-source ${name}${configFlag} --source <同内容的新路径>。`,
     );
   else if (managed.source?.type === "github")
-    nextSteps.push(`Git 上游未联网检查；需要时显式运行 check-updates ${name}。`);
+    nextSteps.push(`Git 上游未联网检查；需要时显式运行 check-updates ${name}${configFlag}。`);
   else if (managed.source && managed.upstreamStatus === "unknown")
     nextSteps.push("核对锁定的本地来源能否安全读取、名称是否仍匹配。");
   else if (managed.updateAvailable === true && !managed.applyBlocked && !defaultCatalogIssue)
-    nextSteps.push(`可运行 update ${name} 预览文件差异。`);
+    nextSteps.push(`可运行 update ${name}${configFlag} 预览文件差异。`);
   if (!nextSteps.length) nextSteps.push("已检查的路径无需处理。");
 
   const report = {

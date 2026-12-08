@@ -1055,4 +1055,132 @@ require("node:module").syncBuiltinESMExports();`,
       },
     });
   });
+
+  it("rejects pre-open parent directory swap instead of pairing path A with hash B", async () => {
+    const targetA = path.join(root, "pre-open-target-a");
+    const targetB = path.join(root, "pre-open-target-b");
+    await cp(canonical, targetA, { recursive: true });
+    await cp(canonical, targetB, { recursive: true });
+    const bodyB = "---\nname: demo\ndescription: fixture B\n---\nBODY B\n";
+    await writeFile(path.join(targetB, "SKILL.md"), bodyB);
+
+    await writeCatalog(
+      path.join(home, "catalog.json"),
+      buildCatalog([await parseSkillMd(path.join(targetA, "SKILL.md"))]),
+    );
+
+    const preSwapHook = path.join(root, "pre-open-swap-runtime.cjs");
+    await writeFile(
+      preSwapHook,
+      `const fs = require("node:fs");
+const path = require("node:path");
+const targetA = fs.realpathSync(${JSON.stringify(targetA)});
+const targetB = fs.realpathSync(${JSON.stringify(targetB)});
+const targetAFile = path.join(targetA, "SKILL.md");
+const origOpen = fs.promises.open;
+let swapped = false;
+fs.promises.open = async function (p, ...args) {
+  if (!swapped && p === targetAFile) {
+    swapped = true;
+    fs.rmSync(targetA, { recursive: true, force: true });
+    fs.symlinkSync(targetB, targetA);
+  }
+  return origOpen.call(this, p, ...args);
+};
+require("node:module").syncBuiltinESMExports();`,
+    );
+
+    const swapped = await cli(["demo"], true, ["--require", preSwapHook]);
+    expect(swapped).toMatchObject({
+      code: 3,
+      data: {
+        runtime: {
+          readable: false,
+          actual: null,
+          hash: null,
+        },
+      },
+    });
+  });
+
+  it("preserves shell-quoted --config in update and read hints", async () => {
+    const env = {
+      ...process.env,
+      HOME: root,
+      SKILL_HUB_HOME: home,
+      SKILL_HUB_CONFIG: "",
+      SKILL_HUB_USAGE_LOG: path.join(root, "usage.jsonl"),
+      PATH: path.join(root, "bin"),
+    };
+
+    const configDir = path.join(root, "my's config");
+    const customHub = path.join(root, "custom-hub");
+    const customCanonical = path.join(customHub, "skills", "demo");
+    await mkdir(configDir, { recursive: true });
+    await mkdir(path.dirname(customCanonical), { recursive: true });
+    await cp(canonical, customCanonical, { recursive: true });
+    // Remove default canonical so running update without --config would fail with E_NOT_FOUND.
+    await rm(canonical, { recursive: true, force: true });
+    await writeCatalog(
+      path.join(home, "catalog.json"),
+      buildCatalog([await parseSkillMd(path.join(customCanonical, "SKILL.md"))]),
+    );
+    await writeFile(path.join(upstream, "attachment"), "v2 upstream change");
+
+    const customConfig = path.join(configDir, "config.yaml");
+    await writeFile(
+      customConfig,
+      `version: 1\ncanonical_dir: ${customHub}/skills\nindex_dir: ${home}/index\nbackup_dir: ${home}/backups\nagents: []\nsources: []\n`,
+    );
+
+    const updateReport = await cli(["demo", "--config", customConfig]);
+    expect(updateReport).toMatchObject({
+      code: 0,
+      data: {
+        managed: {
+          updateAvailable: true,
+          applyBlocked: false,
+        },
+      },
+    });
+    const updateStep = updateReport.data.nextSteps.find((s: string) => s.includes("update demo"));
+    expect(updateStep).toBeDefined();
+    expect(updateStep).toContain("my'\\''s config/config.yaml'");
+    const updateCmdMatch = updateStep.match(/update demo --config .*?(?= 预览)/);
+    expect(updateCmdMatch).not.toBeNull();
+
+    const runUpdate = await exec(
+      "/bin/sh",
+      ["-c", `exec "$0" "$1" ${updateCmdMatch![0]} --json`, process.execPath, cliPath],
+      { env, timeout: 10000 },
+    );
+    expect(JSON.parse(runUpdate.stdout)).toMatchObject({ action: "update", dryRun: true });
+
+    const brokenCatalog = path.join(root, "broken-runtime-catalog.json");
+    const currentCatalog = JSON.parse(await readFile(path.join(home, "catalog.json"), "utf8")) as {
+      version: number;
+      updatedAt: string;
+      skills: Record<string, Record<string, unknown>>;
+    };
+    await writeFile(
+      brokenCatalog,
+      JSON.stringify({
+        version: 1,
+        updatedAt: currentCatalog.updatedAt,
+        skills: {
+          demo: {
+            ...currentCatalog.skills.demo,
+            path: path.join(root, "missing-custom-runtime"),
+          },
+        },
+      }),
+    );
+
+    const readReport = await cli(["demo", "--config", customConfig, "--catalog", brokenCatalog]);
+    expect(readReport.data.runtime.readable).toBe(false);
+    const readStep = readReport.data.nextSteps.find((s: string) => s.includes("用 read "));
+    expect(readStep).toBeDefined();
+    expect(readStep).toContain(`--config '${configDir.replaceAll("'", "'\\''")}/config.yaml'`);
+    expect(readStep).toContain(`--catalog ${brokenCatalog}`);
+  });
 });

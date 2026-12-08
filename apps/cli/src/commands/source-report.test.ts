@@ -5,6 +5,7 @@ import {
   mkdtemp,
   open,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -138,7 +139,7 @@ describe("source-report catalog identity and shell quoting", () => {
     expect(result.defaultInfo.issue).toBeNull();
   });
 
-  it("still distinguishes a valid opened handle if the parent symlink switches after open", async () => {
+  it("catches parent symlink switches both during open and after handle close", async () => {
     const root = await makeTempDir();
     const otherHome = path.join(root, "other-home");
     const defaultHome = path.join(root, "default-home");
@@ -153,33 +154,141 @@ describe("source-report catalog identity and shell quoting", () => {
       makeValidCatalogJson(path.join(root, "skills", "demo")),
     );
     await writeFile(defaultCatalog, "{corrupt");
-    await symlink(otherHome, aliasHome);
 
-    let switched = false;
-    const fsOps: CatalogFsOps = {
+    // (a) Parent symlink switched right after open, before handle.stat verification finishes.
+    await symlink(otherHome, aliasHome);
+    let switchedDuringOpen = false;
+    const midOpenOps: CatalogFsOps = {
       lstat,
       stat,
       realpath,
       async open(filePath, flags) {
         const handle = await open(filePath, flags);
-        if (!switched && filePath === aliasCatalog) {
-          switched = true;
-          await rm(aliasHome);
-          await symlink(defaultHome, aliasHome);
+        if (!switchedDuringOpen && filePath === aliasCatalog) {
+          switchedDuringOpen = true;
+          return {
+            async stat(opts) {
+              await rm(aliasHome);
+              await symlink(defaultHome, aliasHome);
+              return handle.stat(opts);
+            },
+            readFile: (encoding) => handle.readFile(encoding),
+            close: () => handle.close(),
+          };
         }
         return handle;
       },
     };
-
-    const result = await inspectCatalogPair(
+    const duringResult = await inspectCatalogPair(
       { catalogPath: aliasCatalog, defaultCatalogPath: defaultCatalog, hasCustomCatalog: true },
-      fsOps,
+      midOpenOps,
     );
+    expect(duringResult.sameCatalog).toBe(false);
+    expect(duringResult.targetInfo.status).toBe("unknown");
+    expect(duringResult.targetInfo.code).toBe("E_PATH");
+    expect(duringResult.targetInfo.dev).toBeNull();
+    expect(duringResult.targetInfo.ino).toBeNull();
+    expect(duringResult.targetInfo.issue).toContain("发生变化");
+    expect(duringResult.defaultInfo.status).toBe("unknown");
+    expect(duringResult.defaultInfo.code).toBe("E_PARSE");
 
-    expect(result.sameCatalog).toBe(false);
-    expect(result.targetInfo.status).toBe("present");
-    expect(result.defaultInfo.status).toBe("unknown");
-    expect(result.defaultInfo.code).toBe("E_PARSE");
+    // (b) Parent symlink switched only after handle.close().
+    await rm(aliasHome);
+    await symlink(otherHome, aliasHome);
+    let switchedAfterClose = false;
+    const postCloseOps: CatalogFsOps = {
+      lstat,
+      stat,
+      realpath,
+      async open(filePath, flags) {
+        const handle = await open(filePath, flags);
+        if (!switchedAfterClose && filePath === aliasCatalog) {
+          switchedAfterClose = true;
+          return {
+            stat: (opts) => handle.stat(opts),
+            readFile: (encoding) => handle.readFile(encoding),
+            async close() {
+              await handle.close();
+              await rm(aliasHome);
+              await symlink(defaultHome, aliasHome);
+            },
+          };
+        }
+        return handle;
+      },
+    };
+    const afterResult = await inspectCatalogPair(
+      { catalogPath: aliasCatalog, defaultCatalogPath: defaultCatalog, hasCustomCatalog: true },
+      postCloseOps,
+    );
+    expect(afterResult.sameCatalog).toBe(false);
+    expect(afterResult.targetInfo.status).toBe("present");
+    expect(afterResult.defaultInfo.status).toBe("unknown");
+    expect(afterResult.defaultInfo.code).toBe("E_PARSE");
+  });
+
+  it("rejects symlink retargeting after realpath even if stale target becomes valid, while allowing normal symlinks", async () => {
+    const root = await makeTempDir();
+    const validTarget = path.join(root, "valid-target.json");
+    const validLink = path.join(root, "valid-link.json");
+    const validJson = makeValidCatalogJson(path.join(root, "skills", "demo"));
+    await writeFile(validTarget, validJson);
+    await symlink(validTarget, validLink);
+
+    const normalLinkResult = await inspectCatalogPair({
+      catalogPath: validLink,
+      defaultCatalogPath: validLink,
+      hasCustomCatalog: false,
+    });
+    expect(normalLinkResult.sameCatalog).toBe(true);
+    expect(normalLinkResult.defaultInfo.status).toBe("present");
+
+    for (const replaceMode of ["overwrite", "rename"] as const) {
+      const caseDir = path.join(root, `retarget-${replaceMode}`);
+      await mkdir(caseDir, { recursive: true });
+      const fileA = path.join(caseDir, "a.json");
+      const fileB = path.join(caseDir, "b.json");
+      const defaultCatalog = path.join(caseDir, "catalog.json");
+      await writeFile(fileA, "{broken-a");
+      await writeFile(fileB, "{broken-b");
+      await symlink(fileA, defaultCatalog);
+
+      let retargeted = false;
+      const fsOps: CatalogFsOps = {
+        lstat,
+        stat,
+        realpath,
+        async open(filePath, flags) {
+          if (!retargeted && filePath === fileA) {
+            retargeted = true;
+            await rm(defaultCatalog);
+            await symlink(fileB, defaultCatalog);
+            if (replaceMode === "overwrite") {
+              await writeFile(fileA, validJson);
+            } else {
+              const staged = path.join(caseDir, "a.tmp.json");
+              await writeFile(staged, validJson);
+              await rename(staged, fileA);
+            }
+          }
+          return open(filePath, flags);
+        },
+      };
+
+      const result = await inspectCatalogPair(
+        {
+          catalogPath: defaultCatalog,
+          defaultCatalogPath: defaultCatalog,
+          hasCustomCatalog: false,
+        },
+        fsOps,
+      );
+      expect(result.defaultInfo.status).toBe("unknown");
+      expect(result.defaultInfo.code).toBe("E_PATH");
+      expect(result.defaultInfo.dev).toBeNull();
+      expect(result.defaultInfo.ino).toBeNull();
+      expect(result.defaultInfo.issue).toContain("发生变化");
+    }
   });
 
   it("reads a hardlinked corrupt default catalog inode only once", async () => {

@@ -202,7 +202,7 @@ async function readSkillContentCore(
   );
   const file = normalizeRelativePath(options.file ?? "SKILL.md", "file", false);
   const target = await resolveInsideSkill(skill, file, "文件");
-  if (!(await stat(target.realPath)).isFile()) {
+  if (!target.isFile) {
     throw runtimePathError("只能读取普通文件", { file });
   }
 
@@ -213,20 +213,48 @@ async function readSkillContentCore(
   );
   let bytes: Buffer;
   try {
-    const info = await handle.stat();
+    const info = await handle.stat({ bigint: true });
     if (!info.isFile()) throw runtimePathError("只能读取普通文件", { file });
-    if (info.size > MAX_FILE_BYTES) throw runtimePathError("文件超过 10 MiB 读取上限", { file });
+    if (info.dev !== target.dev || info.ino !== target.ino) {
+      throw runtimePathError("读取期间文件或路径发生变化，请重试", { file });
+    }
+    let currentRealPath: string;
+    let currentStat;
+    try {
+      currentRealPath = await realpath(target.realPath);
+      currentStat = await lstat(currentRealPath, { bigint: true });
+    } catch (err) {
+      throw runtimePathError("读取期间文件或路径发生变化，请重试", { file }, err);
+    }
+    if (
+      currentRealPath !== target.realPath ||
+      !isPathInside(currentRealPath, skill.rootRealPath) ||
+      !currentStat.isFile() ||
+      currentStat.dev !== info.dev ||
+      currentStat.ino !== info.ino
+    ) {
+      throw runtimePathError("读取期间文件或路径发生变化，请重试", { file });
+    }
+    if (info.size > BigInt(MAX_FILE_BYTES)) {
+      throw runtimePathError("文件超过 10 MiB 读取上限", { file });
+    }
     // Bound memory even if a file grows after stat.
-    const buffer = Buffer.alloc(info.size + 1);
+    const buffer = Buffer.alloc(Number(info.size) + 1);
     let length = 0;
     while (length < buffer.length) {
       const read = await handle.read(buffer, length, buffer.length - length, null);
       if (!read.bytesRead) break;
       length += read.bytesRead;
     }
-    const after = await handle.stat();
-    if (length !== info.size || after.size !== info.size || after.mtimeMs !== info.mtimeMs)
+    const after = await handle.stat({ bigint: true });
+    if (
+      BigInt(length) !== info.size ||
+      after.size !== info.size ||
+      after.mtimeNs !== info.mtimeNs ||
+      after.ctimeNs !== info.ctimeNs
+    ) {
       throw runtimePathError("读取期间文件发生变化，请重试", { file });
+    }
     bytes = buffer.subarray(0, length);
   } finally {
     await handle.close();
@@ -303,7 +331,13 @@ async function resolveInsideSkill(
   skill: RuntimeSkill,
   relativePath: string,
   label: "文件" | "目录",
-): Promise<{ realPath: string }> {
+): Promise<{
+  realPath: string;
+  dev: bigint;
+  ino: bigint;
+  isFile: boolean;
+  isDirectory: boolean;
+}> {
   const candidate = path.resolve(skill.rootPath, relativePath);
   let linkStat;
   try {
@@ -333,9 +367,16 @@ async function resolveInsideSkill(
         root: skill.meta.path,
       });
     }
+    const resolvedStat = await lstat(resolved, { bigint: true });
     // lstat 用于明确触发并验证符号链接；stat 随后只接受普通文件或目录。
     void linkStat;
-    return { realPath: resolved };
+    return {
+      realPath: resolved,
+      dev: resolvedStat.dev,
+      ino: resolvedStat.ino,
+      isFile: resolvedStat.isFile(),
+      isDirectory: resolvedStat.isDirectory(),
+    };
   } catch (err) {
     if (err instanceof SkillHubError) throw err;
     throw runtimePathError(`${label}链接无效或存在环路`, { path: relativePath }, err);

@@ -39,36 +39,82 @@ function canonicalRoot(dir: string) {
   });
 }
 
+type ManifestBigIntStats = {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  ctimeNs: bigint;
+  isFile(): boolean;
+};
+
+type ManifestFileHandle = {
+  stat(opts: { bigint: true }): Promise<ManifestBigIntStats>;
+  read(
+    buffer: Buffer,
+    offset: number,
+    length: number,
+    position: number | null,
+  ): Promise<{ bytesRead: number }>;
+  close(): Promise<void>;
+};
+
+export type ManifestFsOps = {
+  lstat(filePath: string, opts: { bigint: true }): Promise<ManifestBigIntStats>;
+  open(filePath: string, flags: number): Promise<ManifestFileHandle>;
+  realpath(filePath: string): Promise<string>;
+};
+
+const defaultManifestFsOps: ManifestFsOps = { lstat, open, realpath };
+
 /** Read only the named descriptor from one resolved directory; never list external files. */
-async function inspectManifest(name: string, directory: string, requireDeclaredName: boolean) {
+export async function inspectManifest(
+  name: string,
+  directory: string,
+  requireDeclaredName: boolean,
+  fsOps: ManifestFsOps = defaultManifestFsOps,
+) {
   let manifest = path.join(directory, "SKILL.md");
-  let info = await lstat(manifest).catch((error) => {
+  let info = await fsOps.lstat(manifest, { bigint: true }).catch((error) => {
     if (!missing(error)) throw error;
     return null;
   });
   if (!info) {
     manifest = path.join(directory, "skill.md");
-    info = await lstat(manifest);
+    info = await fsOps.lstat(manifest, { bigint: true });
   }
   if (!info.isFile()) throw new Error("Skill 清单不是普通非软链文件");
-  const file = await open(
+  const file = await fsOps.open(
     manifest,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
-    const before = await file.stat();
+    const before = await file.stat({ bigint: true });
     if (!before.isFile() || info.ino !== before.ino || info.dev !== before.dev)
       throw new Error("Skill 清单已替换");
-    if (before.size > 1024 * 1024) throw new Error("SKILL.md 超过 1 MiB 比较上限");
-    const buffer = Buffer.alloc(before.size + 1);
+    const currentDir = await fsOps.realpath(directory).catch(() => null);
+    const currentStat = await fsOps.lstat(manifest, { bigint: true }).catch(() => null);
+    if (
+      currentDir !== directory ||
+      !currentStat ||
+      !currentStat.isFile() ||
+      currentStat.dev !== before.dev ||
+      currentStat.ino !== before.ino
+    )
+      throw new Error("Skill 清单已替换");
+    if (before.size > 1024n * 1024n) throw new Error("SKILL.md 超过 1 MiB 比较上限");
+    const buffer = Buffer.alloc(Number(before.size) + 1);
     let length = 0;
     while (length < buffer.length) {
       const { bytesRead } = await file.read(buffer, length, buffer.length - length, null);
       if (!bytesRead) break;
       length += bytesRead;
     }
-    const after = await file.stat();
-    if (length !== before.size || after.size !== before.size || after.ctimeMs !== before.ctimeMs)
+    const after = await file.stat({ bigint: true });
+    if (
+      BigInt(length) !== before.size ||
+      after.size !== before.size ||
+      after.ctimeNs !== before.ctimeNs
+    )
       throw new Error("读取期间 SKILL.md 发生变化");
     const bytes = buffer.subarray(0, length);
     const { data } = splitFrontmatter(new TextDecoder("utf-8", { fatal: true }).decode(bytes));

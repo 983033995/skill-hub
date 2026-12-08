@@ -22,6 +22,7 @@ import {
   buildCatalog,
   hashSkillTree,
   parseSkillMd,
+  sha256Content,
   validateReportName,
   writeCatalog,
 } from "@skill-hub/core";
@@ -545,12 +546,67 @@ require("node:module").syncBuiltinESMExports();`,
     });
   });
 
-  it("rejects non-regular catalog files without blocking on read", async () => {
+  it("accepts symlinked regular catalog, rejects broken links and FIFOs, and deduplicates alias paths", async () => {
+    await writeFile(path.join(upstream, "attachment"), "v2");
     const defaultCatalogPath = path.join(home, "catalog.json");
     const target = path.join(root, "real-catalog.json");
-    await writeFile(target, await readFile(defaultCatalogPath, "utf8"));
+    const validContent = await readFile(defaultCatalogPath, "utf8");
+    await writeFile(target, validContent);
     await rm(defaultCatalogPath);
     await symlink(target, defaultCatalogPath);
+    expect(await cli(["demo"])).toMatchObject({
+      code: 0,
+      data: {
+        catalog: { status: "present", defaultStatus: "present", defaultIssue: null },
+        runtime: { readable: true },
+        managed: { localStatus: "clean", upstreamStatus: "changed", applyBlocked: false },
+        nextSteps: expect.arrayContaining([expect.stringContaining("update demo")]),
+      },
+    });
+
+    // Alias parent directory pointing to the same default catalog must only open the file once.
+    await rm(defaultCatalogPath);
+    await writeFile(defaultCatalogPath, validContent);
+    const aliasDir = path.join(root, "hub-alias");
+    await symlink(home, aliasDir);
+    const aliasHook = path.join(root, "alias-single-open.cjs");
+    await writeFile(
+      aliasHook,
+      `const fs = require("node:fs");
+const path = require("node:path");
+const defaultTarget = fs.realpathSync(${JSON.stringify(defaultCatalogPath)});
+let opens = 0;
+const origOpen = fs.promises.open;
+fs.promises.open = async function (p, ...args) {
+  const handle = await origOpen.call(this, p, ...args);
+  if (fs.existsSync(p) && fs.realpathSync(p) === defaultTarget) {
+    opens += 1;
+    const origClose = handle.close.bind(handle);
+    handle.close = async () => {
+      await origClose();
+      if (opens === 1) fs.writeFileSync(defaultTarget, "{broken");
+    };
+  }
+  return handle;
+};
+require("node:module").syncBuiltinESMExports();`,
+    );
+    expect(
+      await cli(["demo", "--catalog", path.join(aliasDir, "catalog.json")], true, [
+        "--require",
+        aliasHook,
+      ]),
+    ).toMatchObject({
+      code: 0,
+      data: {
+        catalog: { status: "present", defaultStatus: "present", defaultIssue: null },
+        runtime: { readable: true },
+      },
+    });
+
+    // Broken symlinks and FIFOs are rejected without hanging.
+    await rm(defaultCatalogPath);
+    await symlink(path.join(root, "missing-catalog.json"), defaultCatalogPath);
     expect(await cli(["demo"])).toMatchObject({
       code: 3,
       data: {
@@ -566,6 +622,138 @@ require("node:module").syncBuiltinESMExports();`,
       data: {
         catalog: { status: "unknown", defaultStatus: "invalid" },
         runtime: { readable: false },
+      },
+    });
+  });
+
+  it("keeps copy and lock diagnostics when catalog entries are malformed regardless of key order", async () => {
+    const defaultCatalogPath = path.join(home, "catalog.json");
+    const validCatalog = JSON.parse(await readFile(defaultCatalogPath, "utf8")) as {
+      version: number;
+      updatedAt: string;
+      skills: Record<string, unknown>;
+    };
+    const demoEntry = validCatalog.skills.demo;
+
+    for (const skills of [
+      { unrelated: null, demo: demoEntry },
+      { demo: demoEntry, unrelated: null },
+      { demo: null },
+    ]) {
+      await writeFile(
+        defaultCatalogPath,
+        JSON.stringify({ version: 1, updatedAt: validCatalog.updatedAt, skills }),
+      );
+      const report = await cli(["demo"]);
+      expect(report).toMatchObject({
+        code: 3,
+        data: {
+          catalog: { status: "unknown", defaultStatus: "invalid" },
+          runtime: { readable: false },
+          copies: { conflict: false },
+          managed: { lockStatus: "present", localStatus: "clean" },
+        },
+      });
+      expect(report.data.nextSteps.join("\n")).not.toContain("update demo");
+    }
+
+    await writeFile(defaultCatalogPath, JSON.stringify(validCatalog));
+    expect(await cli(["demo"])).toMatchObject({
+      code: 0,
+      data: {
+        catalog: { status: "present", defaultStatus: "present" },
+        runtime: { readable: true },
+      },
+    });
+  });
+
+  it("returns the exact file path and hash from the same runtime read even if symlink swaps or disappears after close", async () => {
+    const runtimeHolder = path.join(root, "runtime-holder");
+    const targetA = path.join(root, "target-a");
+    const targetB = path.join(root, "target-b");
+    await mkdir(runtimeHolder, { recursive: true });
+    await cp(canonical, targetA, { recursive: true });
+    await cp(canonical, targetB, { recursive: true });
+    const bodyA = await readFile(path.join(targetA, "SKILL.md"), "utf8");
+    const bodyB = "---\nname: demo\ndescription: fixture B\n---\nBODY B\n";
+    await writeFile(path.join(targetB, "SKILL.md"), bodyB);
+    const hashA = sha256Content(bodyA);
+    const hashB = sha256Content(bodyB);
+
+    const linkRoot = path.join(runtimeHolder, "demo");
+    await symlink(targetA, linkRoot);
+    await writeCatalog(
+      path.join(home, "catalog.json"),
+      buildCatalog([await parseSkillMd(path.join(linkRoot, "SKILL.md"))]),
+    );
+
+    const swapHook = path.join(root, "swap-runtime-link.cjs");
+    await writeFile(
+      swapHook,
+      `const fs = require("node:fs");
+const path = require("node:path");
+const targetAFile = path.join(fs.realpathSync(${JSON.stringify(targetA)}), "SKILL.md");
+const linkRoot = ${JSON.stringify(linkRoot)};
+const targetB = ${JSON.stringify(targetB)};
+const origOpen = fs.promises.open;
+fs.promises.open = async function (p, ...args) {
+  const handle = await origOpen.call(this, p, ...args);
+  if (fs.existsSync(p) && fs.realpathSync(p) === targetAFile) {
+    const origClose = handle.close.bind(handle);
+    handle.close = async () => {
+      await origClose();
+      fs.unlinkSync(linkRoot);
+      fs.symlinkSync(targetB, linkRoot);
+    };
+  }
+  return handle;
+};
+require("node:module").syncBuiltinESMExports();`,
+    );
+
+    const swapped = await cli(["demo"], true, ["--require", swapHook]);
+    expect(swapped).toMatchObject({
+      code: 0,
+      data: {
+        runtime: {
+          readable: true,
+          actual: path.join(targetA, "SKILL.md"),
+          hash: hashA,
+        },
+      },
+    });
+    expect(swapped.data.runtime.hash).not.toBe(hashB);
+
+    const unlinkHook = path.join(root, "unlink-runtime-link.cjs");
+    await writeFile(
+      unlinkHook,
+      `const fs = require("node:fs");
+const path = require("node:path");
+const targetBFile = path.join(fs.realpathSync(${JSON.stringify(targetB)}), "SKILL.md");
+const linkRoot = ${JSON.stringify(linkRoot)};
+const origOpen = fs.promises.open;
+fs.promises.open = async function (p, ...args) {
+  const handle = await origOpen.call(this, p, ...args);
+  if (fs.existsSync(p) && fs.realpathSync(p) === targetBFile) {
+    const origClose = handle.close.bind(handle);
+    handle.close = async () => {
+      await origClose();
+      if (fs.existsSync(linkRoot)) fs.unlinkSync(linkRoot);
+    };
+  }
+  return handle;
+};
+require("node:module").syncBuiltinESMExports();`,
+    );
+
+    expect(await cli(["demo"], true, ["--require", unlinkHook])).toMatchObject({
+      code: 0,
+      data: {
+        runtime: {
+          readable: true,
+          actual: path.join(targetB, "SKILL.md"),
+          hash: hashB,
+        },
       },
     });
   });

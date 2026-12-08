@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
   inspectSourceReport,
@@ -10,8 +10,9 @@ import {
   type Catalog,
   type CatalogSkillEntry,
 } from "@skill-hub/core";
-import { skillRead, withUsageScope } from "@skill-hub/router";
+import { inspectSkillRead, withUsageScope } from "@skill-hub/router";
 import {
+  canonicalizePath,
   getDefaultHubHome,
   hubLayout,
   resolveAbsolutePath,
@@ -19,58 +20,147 @@ import {
 } from "@skill-hub/shared";
 import { printJson, printLines } from "../output.js";
 
-async function inspectCatalogFile(filePath: string): Promise<{
+type CatalogFileInspection = {
   path: string;
+  realPath: string | null;
+  dev: number | null;
+  ino: number | null;
   status: "present" | "missing" | "unknown";
   catalog: Catalog | null;
   code: string | null;
   issue: string | null;
-}> {
+};
+
+async function inspectCatalogFile(filePath: string): Promise<CatalogFileInspection> {
+  let info;
   try {
-    const info = await lstat(filePath);
-    if (info.isSymbolicLink() || !info.isFile()) {
+    info = await lstat(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return {
         path: filePath,
+        realPath: null,
+        dev: null,
+        ino: null,
+        status: "missing",
+        catalog: null,
+        code: null,
+        issue: null,
+      };
+    }
+    return {
+      path: filePath,
+      realPath: null,
+      dev: null,
+      ino: null,
+      status: "unknown",
+      catalog: null,
+      code: "E_PATH",
+      issue: String(error),
+    };
+  }
+  try {
+    const resolvedPath = info.isSymbolicLink() ? await realpath(filePath) : filePath;
+    if (info.isSymbolicLink()) {
+      const targetInfo = await lstat(resolvedPath);
+      if (targetInfo.isSymbolicLink() || !targetInfo.isFile()) {
+        return {
+          path: filePath,
+          realPath: resolvedPath,
+          dev: null,
+          ino: null,
+          status: "unknown",
+          catalog: null,
+          code: "E_PATH",
+          issue: "catalog 必须是普通文件",
+        };
+      }
+    } else if (!info.isFile()) {
+      return {
+        path: filePath,
+        realPath: resolvedPath,
+        dev: null,
+        ino: null,
         status: "unknown",
         catalog: null,
         code: "E_PATH",
-        issue: "catalog 必须是普通非软链文件",
+        issue: "catalog 必须是普通文件",
       };
     }
     const handle = await open(
-      filePath,
+      resolvedPath,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     let raw: string;
+    let dev: number;
+    let ino: number;
+    let canonical: string;
     try {
       const opened = await handle.stat();
       if (!opened.isFile()) {
         return {
           path: filePath,
+          realPath: resolvedPath,
+          dev: null,
+          ino: null,
           status: "unknown",
           catalog: null,
           code: "E_PATH",
-          issue: "catalog 必须是普通非软链文件",
+          issue: "catalog 必须是普通文件",
         };
       }
+      dev = opened.dev;
+      ino = opened.ino;
+      canonical = await canonicalizePath(resolvedPath).catch(() => resolvedPath);
       raw = await handle.readFile("utf8");
     } finally {
       await handle.close();
     }
     const catalog = parseCatalogJson(raw, filePath);
-    return { path: filePath, status: "present", catalog, code: null, issue: null };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return { path: filePath, status: "missing", catalog: null, code: null, issue: null };
-    }
     return {
       path: filePath,
+      realPath: canonical,
+      dev,
+      ino,
+      status: "present",
+      catalog,
+      code: null,
+      issue: null,
+    };
+  } catch (error) {
+    return {
+      path: filePath,
+      realPath: null,
+      dev: null,
+      ino: null,
       status: "unknown",
       catalog: null,
       code: error instanceof SkillHubError ? error.code : "E_PATH",
       issue: String(error),
     };
   }
+}
+
+async function isSameCatalogTarget(
+  catalogPath: string,
+  layoutCatalog: string,
+  targetInfo: CatalogFileInspection,
+): Promise<boolean> {
+  if (path.resolve(catalogPath) === path.resolve(layoutCatalog)) return true;
+  const [targetCanonical, defaultCanonical] = await Promise.all([
+    targetInfo.realPath
+      ? Promise.resolve(targetInfo.realPath)
+      : canonicalizePath(catalogPath).catch(() => null),
+    canonicalizePath(layoutCatalog).catch(() => null),
+  ]);
+  if (targetCanonical && defaultCanonical && targetCanonical === defaultCanonical) return true;
+  if (targetInfo.dev !== null && targetInfo.ino !== null) {
+    const defaultStat = await stat(layoutCatalog).catch(() => null);
+    if (defaultStat && defaultStat.dev === targetInfo.dev && defaultStat.ino === targetInfo.ino) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function runSourceReport(options: {
@@ -87,10 +177,8 @@ export async function runSourceReport(options: {
     ? resolveAbsolutePath(options.catalogPath)
     : layout.catalog;
   const targetInfo = await inspectCatalogFile(catalogPath);
-  const defaultInfo =
-    path.resolve(catalogPath) === path.resolve(layout.catalog)
-      ? targetInfo
-      : await inspectCatalogFile(layout.catalog);
+  const sameCatalog = await isSameCatalogTarget(catalogPath, layout.catalog, targetInfo);
+  const defaultInfo = sameCatalog ? targetInfo : await inspectCatalogFile(layout.catalog);
   const defaultCatalogIssue = defaultInfo.issue;
   let entry: CatalogSkillEntry | undefined;
   let catalogStatus: "present" | "not_listed" | "missing" | "unknown" = targetInfo.status;
@@ -127,7 +215,7 @@ export async function runSourceReport(options: {
         };
       }
       try {
-        const read = await skillRead({
+        const read = await inspectSkillRead({
           name,
           configPath: options.configPath,
           catalogPath,
@@ -137,7 +225,7 @@ export async function runSourceReport(options: {
         return {
           readable: true,
           path: read.path,
-          actual: await realpath(path.join(read.path, read.file)),
+          actual: read.actualPath,
           hash: read.hash,
           code: null,
           issue: null,
@@ -234,7 +322,7 @@ export async function runSourceReport(options: {
     printLines([
       `source-report ${name}（只读，不联网）`,
       `  catalog: ${catalogStatus}  ${entry?.path ?? catalogPath}${catalogIssue ? "  " + catalogIssue : ""}`,
-      ...(defaultCatalogIssue && path.resolve(catalogPath) !== path.resolve(layout.catalog)
+      ...(defaultCatalogIssue && !sameCatalog
         ? [`  默认 catalog: invalid  ${layout.catalog}  ${defaultCatalogIssue}`]
         : []),
       `  来源记录: ${entry?.provenance?.sourceRef ?? entry?.source ?? "unknown"}`,

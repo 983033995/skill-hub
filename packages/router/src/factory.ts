@@ -145,7 +145,7 @@ export async function routeWithProfile(
     profileFallback = filtered.fallback;
   }
 
-  const localKeywordsApplied = Boolean(
+  const mayUseLocalKeywords = Boolean(
     !options.prebuiltEngine &&
     (options.engine ?? "bm25") === "bm25" &&
     options.localKeywords?.size &&
@@ -162,11 +162,15 @@ export async function routeWithProfile(
     : await createRouterEngine({
         engine: options.engine,
         profilesDir: options.profilesDir,
-        localKeywords: localKeywordsApplied ? options.localKeywords : undefined,
+        localKeywords: mayUseLocalKeywords ? options.localKeywords : undefined,
       });
 
   try {
     if (!options.prebuiltEngine) await bundle.engine.build(skills);
+    const localKeywordsApplied =
+      !options.prebuiltEngine && bundle.engine instanceof Bm25Router
+        ? bundle.engine.hasAppliedLocalKeywords()
+        : false;
     const results = await bundle.engine.query({
       text: options.text,
       topK: options.topK ?? 5,
@@ -186,7 +190,7 @@ export async function routeWithProfile(
       scope: scopeValues,
       scopeMatched,
       candidateCount: skills.length,
-      localKeywordsApplied: bundle.engineId === "bm25" && localKeywordsApplied,
+      localKeywordsApplied,
     };
   } catch (err) {
     // external 运行时失败 → 降级 bm25

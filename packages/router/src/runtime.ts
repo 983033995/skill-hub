@@ -160,13 +160,21 @@ export async function skillFiles(options: {
   };
 }
 
-export function skillRead(
-  options: Parameters<typeof readSkillContent>[0],
+export async function skillRead(
+  options: Parameters<typeof readSkillContentCore>[0],
 ): Promise<SkillReadResult> {
-  return observeRead(options.name, () => readSkillContent(options));
+  return observeRead(options.name, async () => (await readSkillContentCore(options)).result);
 }
 
-async function readSkillContent(
+/** Internal diagnostic path: returns the exact resolved file path read with the digest, without logging usage. */
+export async function inspectSkillRead(
+  options: Parameters<typeof readSkillContentCore>[0],
+): Promise<SkillReadResult & { actualPath: string }> {
+  const { result, actualPath } = await readSkillContentCore(options);
+  return { ...result, actualPath };
+}
+
+async function readSkillContentCore(
   options: {
     name: string;
     file?: string;
@@ -177,7 +185,7 @@ async function readSkillContent(
     catalog?: Catalog;
   },
   readLimit = MAX_READ_MAX_CHARS,
-): Promise<SkillReadResult> {
+): Promise<{ result: SkillReadResult; actualPath: string }> {
   const offset = boundedInteger(options.offset, "offset", 0, MAX_OFFSET);
   const maxChars = boundedInteger(
     options.maxChars,
@@ -229,25 +237,29 @@ async function readSkillContent(
   const page = body.slice(offset, offset + maxChars);
   const nextOffset = offset + page.length < body.length ? offset + page.length : null;
   return {
-    name: skill.meta.name,
-    path: skill.meta.path,
-    file,
-    body: page,
-    offset,
-    nextOffset,
-    totalChars: body.length,
-    truncated: nextOffset !== null,
-    hash: sha256Content(bytes),
+    result: {
+      name: skill.meta.name,
+      path: skill.meta.path,
+      file,
+      body: page,
+      offset,
+      nextOffset,
+      totalChars: body.length,
+      truncated: nextOffset !== null,
+      hash: sha256Content(bytes),
+    },
+    actualPath: target.realPath,
   };
 }
 
 /** Internal inspection path: same file guards, one bounded full read, no usage event. */
-export function inspectSkillText(options: {
+export async function inspectSkillText(options: {
   name: string;
   catalogPath?: string;
   configPath?: string;
 }) {
-  return readSkillContent({ ...options, maxChars: MAX_FILE_BYTES }, MAX_FILE_BYTES);
+  return (await readSkillContentCore({ ...options, maxChars: MAX_FILE_BYTES }, MAX_FILE_BYTES))
+    .result;
 }
 
 interface RuntimeSkill {

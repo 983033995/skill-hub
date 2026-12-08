@@ -6,6 +6,7 @@ import {
   buildCatalog,
   catalogHash,
   catalogToSkillMetas,
+  parseCatalogJson,
   readCatalog,
   updateCatalog,
   upsertSkills,
@@ -134,5 +135,22 @@ describe("catalog", () => {
       skills: { [sample.name]: { ...first.skills[sample.name]! } },
     };
     expect(catalogHash(first)).toBe(catalogHash(second));
+  });
+
+  it("rejects malformed skill entries regardless of key order", () => {
+    const valid = buildCatalog([sample]);
+    const validEntry = valid.skills[sample.name]!;
+    for (const skills of [
+      { unrelated: null, [sample.name]: validEntry },
+      { [sample.name]: validEntry, unrelated: null },
+      { [sample.name]: { name: "only-name" } },
+    ]) {
+      expect(() =>
+        parseCatalogJson(
+          JSON.stringify({ version: 1, updatedAt: valid.updatedAt, skills }),
+          "/tmp/catalog.json",
+        ),
+      ).toThrowError(expect.objectContaining({ code: "E_PARSE" }));
+    }
   });
 });

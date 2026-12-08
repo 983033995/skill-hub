@@ -240,12 +240,45 @@ function validateCatalog(value: unknown, source: string): Catalog {
       details: { path: source },
     });
   }
-  if (!obj.skills || typeof obj.skills !== "object") {
+  if (!obj.skills || typeof obj.skills !== "object" || Array.isArray(obj.skills)) {
     throw new SkillHubError({
       code: "E_PARSE",
       message: "catalog.skills 必须是对象",
       details: { path: source },
     });
+  }
+  for (const [key, rawEntry] of Object.entries(obj.skills as Record<string, unknown>)) {
+    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+      throw new SkillHubError({
+        code: "E_PARSE",
+        message: `catalog.skills 条目无效: ${key}`,
+        details: { path: source, key },
+      });
+    }
+    const entry = rawEntry as Record<string, unknown>;
+    if (
+      typeof entry.name !== "string" ||
+      !entry.name.trim() ||
+      typeof entry.description !== "string" ||
+      typeof entry.path !== "string" ||
+      !entry.path.trim() ||
+      typeof entry.hash !== "string" ||
+      (entry.mtimeMs !== undefined &&
+        (typeof entry.mtimeMs !== "number" || !Number.isFinite(entry.mtimeMs))) ||
+      (entry.keywords !== undefined &&
+        (!Array.isArray(entry.keywords) || entry.keywords.some((k) => typeof k !== "string"))) ||
+      (entry.source !== undefined && typeof entry.source !== "string") ||
+      (entry.provenance !== undefined &&
+        (!entry.provenance ||
+          typeof entry.provenance !== "object" ||
+          Array.isArray(entry.provenance)))
+    ) {
+      throw new SkillHubError({
+        code: "E_PARSE",
+        message: `catalog.skills 条目无效: ${key}`,
+        details: { path: source, key },
+      });
+    }
   }
 
   return {

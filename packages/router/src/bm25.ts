@@ -83,6 +83,10 @@ export class Bm25Router implements RouterEngine {
     return [...(meta.keywords ?? []), ...(this.builtLocalKeywords.get(meta.name) ?? [])].join(" ");
   }
 
+  hasAppliedLocalKeywords(): boolean {
+    return this.builtLocalKeywords.size > 0;
+  }
+
   /** 将 BM25 运行时状态转换为可落盘、可重新加载的 JSON artifact。 */
   toArtifact(): Bm25IndexArtifact {
     if (this.builtLocalKeywords.size) throw new Error("本地检索词仅用于内存路由，不可写入共享索引");

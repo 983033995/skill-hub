@@ -91,6 +91,28 @@ describe("persistent index freshness", () => {
     const plain = await skillSearch(query);
     expect(plain.indexSource).toBe("persistent");
     expect(plain.results).toEqual([]);
+
+    // Redundant-only local keywords (already declared in SKILL.md keywords) do not report local keyword application.
+    await writeFile(
+      path.join(dir, "SKILL.md"),
+      "---\nname: browser-demo\ndescription: browse web\nkeywords:\n  - browser\n---\nBody\n",
+    );
+    const declaredSkill = await parseSkillMd(path.join(dir, "SKILL.md"));
+    await writeCatalog(catalogPath, buildCatalog([declaredSkill]));
+    await writeFile(file, JSON.stringify({ "browser-demo": ["browser"] }));
+    vi.stubEnv("SKILL_HUB_BM25_KEYWORDS", file);
+    try {
+      const redundant = await skillSearch({
+        query: "browser",
+        catalogPath,
+        indexDir: dir,
+        engine: "bm25",
+      });
+      expect(redundant.localKeywordsApplied).toBe(false);
+      expect(redundant.indexReason).not.toContain("已应用本地 BM25 检索词");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("marks a changed catalog stale with rebuild guidance", async () => {

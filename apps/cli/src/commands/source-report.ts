@@ -367,10 +367,12 @@ export async function runSourceReport(options: {
     nextSteps.push("默认 catalog 无效，会阻止 CLI update 预览；先核对或重建默认 catalog。");
   if (managed.sourceAvailability === "missing")
     nextSteps.push(
-      `恢复锁定的本地路径；若已移动，可预览 migrate-source ${name}${configFlag} --source <同内容的新路径>。`,
+      `恢复锁定的本地路径；若已移动，可运行 migrate-source ${name}${configFlag} --source <同内容的新路径> 预览迁移。`,
     );
   else if (managed.source?.type === "github")
-    nextSteps.push(`Git 上游未联网检查；需要时显式运行 check-updates ${name}${configFlag}。`);
+    nextSteps.push(
+      `Git 上游未联网检查；需要时显式运行 check-updates ${name}${configFlag} 检查上游。`,
+    );
   else if (managed.source && managed.upstreamStatus === "unknown")
     nextSteps.push("核对锁定的本地来源能否安全读取、名称是否仍匹配。");
   else if (managed.updateAvailable === true && !managed.applyBlocked && !defaultCatalogIssue)

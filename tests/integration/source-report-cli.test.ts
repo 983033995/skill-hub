@@ -1183,4 +1183,74 @@ require("node:module").syncBuiltinESMExports();`,
     expect(readStep).toContain(`--config '${configDir.replaceAll("'", "'\\''")}/config.yaml'`);
     expect(readStep).toContain(`--catalog ${brokenCatalog}`);
   });
+
+  it("separates check-updates hints from trailing punctuation for default and --config paths offline", async () => {
+    const configDir = path.join(root, "my's config");
+    const customConfig = path.join(configDir, "config.yaml");
+    await mkdir(configDir, { recursive: true });
+    await writeFile(
+      customConfig,
+      `version: 1\ncanonical_dir: ${home}/skills\nindex_dir: ${home}/index\nbackup_dir: ${home}/backups\nagents: []\nsources: []\n`,
+    );
+
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 1,
+        skills: {
+          demo: {
+            type: "github",
+            url: "https://github.com/synthetic/fixture.git",
+            ref: "main",
+            commit: "a".repeat(40),
+            subpath: ".",
+            treeHash: lockedHash,
+          },
+        },
+      }),
+    );
+
+    const defaultReport = await cli(["demo"]);
+    const defaultStep = defaultReport.data.nextSteps.find((s: string) =>
+      s.includes("check-updates "),
+    );
+    expect(defaultStep).toContain("check-updates demo 检查上游。");
+    const defaultCmd = defaultStep.match(/check-updates .*?(?= 检查上游。)/);
+    expect(defaultCmd).not.toBeNull();
+    const defaultParsed = await exec(
+      "/bin/sh",
+      [
+        "-c",
+        `exec "$0" -e 'console.log(JSON.stringify(process.argv.slice(2)))' _ ${defaultCmd![0]}`,
+        process.execPath,
+      ],
+      { timeout: 10000 },
+    );
+    expect(JSON.parse(defaultParsed.stdout)).toEqual(["check-updates", "demo"]);
+
+    const configReport = await cli(["demo", "--config", customConfig]);
+    const configStep = configReport.data.nextSteps.find((s: string) =>
+      s.includes("check-updates "),
+    );
+    expect(configStep).toContain(
+      `check-updates demo --config '${configDir.replaceAll("'", "'\\''")}/config.yaml' 检查上游。`,
+    );
+    const configCmd = configStep.match(/check-updates .*?(?= 检查上游。)/);
+    expect(configCmd).not.toBeNull();
+    const configParsed = await exec(
+      "/bin/sh",
+      [
+        "-c",
+        `exec "$0" -e 'console.log(JSON.stringify(process.argv.slice(2)))' _ ${configCmd![0]}`,
+        process.execPath,
+      ],
+      { timeout: 10000 },
+    );
+    expect(JSON.parse(configParsed.stdout)).toEqual([
+      "check-updates",
+      "demo",
+      "--config",
+      customConfig,
+    ]);
+  });
 });

@@ -1,6 +1,5 @@
 import { constants } from "node:fs";
 import { lstat, open, realpath, stat } from "node:fs/promises";
-import path from "node:path";
 import {
   inspectSourceReport,
   loadHubConfig,
@@ -12,7 +11,6 @@ import {
 } from "@skill-hub/core";
 import { inspectSkillRead, withUsageScope } from "@skill-hub/router";
 import {
-  canonicalizePath,
   getDefaultHubHome,
   hubLayout,
   resolveAbsolutePath,
@@ -20,9 +18,18 @@ import {
 } from "@skill-hub/shared";
 import { printJson, printLines } from "../output.js";
 
+function formatCatalogSource(entry: CatalogSkillEntry | null | undefined): string {
+  if (typeof entry?.provenance?.sourceRef === "string") {
+    return entry.provenance.sourceRef;
+  }
+  if (typeof entry?.source === "string") {
+    return entry.source;
+  }
+  return "unknown";
+}
+
 type CatalogFileInspection = {
   path: string;
-  realPath: string | null;
   dev: number | null;
   ino: number | null;
   status: "present" | "missing" | "unknown";
@@ -39,7 +46,6 @@ async function inspectCatalogFile(filePath: string): Promise<CatalogFileInspecti
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return {
         path: filePath,
-        realPath: null,
         dev: null,
         ino: null,
         status: "missing",
@@ -50,7 +56,6 @@ async function inspectCatalogFile(filePath: string): Promise<CatalogFileInspecti
     }
     return {
       path: filePath,
-      realPath: null,
       dev: null,
       ino: null,
       status: "unknown",
@@ -59,16 +64,19 @@ async function inspectCatalogFile(filePath: string): Promise<CatalogFileInspecti
       issue: String(error),
     };
   }
+  let dev: number | null = info.dev;
+  let ino: number | null = info.ino;
   try {
     const resolvedPath = info.isSymbolicLink() ? await realpath(filePath) : filePath;
     if (info.isSymbolicLink()) {
       const targetInfo = await lstat(resolvedPath);
+      dev = targetInfo.dev;
+      ino = targetInfo.ino;
       if (targetInfo.isSymbolicLink() || !targetInfo.isFile()) {
         return {
           path: filePath,
-          realPath: resolvedPath,
-          dev: null,
-          ino: null,
+          dev,
+          ino,
           status: "unknown",
           catalog: null,
           code: "E_PATH",
@@ -78,9 +86,8 @@ async function inspectCatalogFile(filePath: string): Promise<CatalogFileInspecti
     } else if (!info.isFile()) {
       return {
         path: filePath,
-        realPath: resolvedPath,
-        dev: null,
-        ino: null,
+        dev,
+        ino,
         status: "unknown",
         catalog: null,
         code: "E_PATH",
@@ -92,26 +99,21 @@ async function inspectCatalogFile(filePath: string): Promise<CatalogFileInspecti
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     let raw: string;
-    let dev: number;
-    let ino: number;
-    let canonical: string;
     try {
       const opened = await handle.stat();
+      dev = opened.dev;
+      ino = opened.ino;
       if (!opened.isFile()) {
         return {
           path: filePath,
-          realPath: resolvedPath,
-          dev: null,
-          ino: null,
+          dev,
+          ino,
           status: "unknown",
           catalog: null,
           code: "E_PATH",
           issue: "catalog 必须是普通文件",
         };
       }
-      dev = opened.dev;
-      ino = opened.ino;
-      canonical = await canonicalizePath(resolvedPath).catch(() => resolvedPath);
       raw = await handle.readFile("utf8");
     } finally {
       await handle.close();
@@ -119,7 +121,6 @@ async function inspectCatalogFile(filePath: string): Promise<CatalogFileInspecti
     const catalog = parseCatalogJson(raw, filePath);
     return {
       path: filePath,
-      realPath: canonical,
       dev,
       ino,
       status: "present",
@@ -130,9 +131,8 @@ async function inspectCatalogFile(filePath: string): Promise<CatalogFileInspecti
   } catch (error) {
     return {
       path: filePath,
-      realPath: null,
-      dev: null,
-      ino: null,
+      dev,
+      ino,
       status: "unknown",
       catalog: null,
       code: error instanceof SkillHubError ? error.code : "E_PATH",
@@ -142,25 +142,22 @@ async function inspectCatalogFile(filePath: string): Promise<CatalogFileInspecti
 }
 
 async function isSameCatalogTarget(
-  catalogPath: string,
+  hasCustomCatalog: boolean,
   layoutCatalog: string,
   targetInfo: CatalogFileInspection,
 ): Promise<boolean> {
-  if (path.resolve(catalogPath) === path.resolve(layoutCatalog)) return true;
-  const [targetCanonical, defaultCanonical] = await Promise.all([
-    targetInfo.realPath
-      ? Promise.resolve(targetInfo.realPath)
-      : canonicalizePath(catalogPath).catch(() => null),
-    canonicalizePath(layoutCatalog).catch(() => null),
-  ]);
-  if (targetCanonical && defaultCanonical && targetCanonical === defaultCanonical) return true;
-  if (targetInfo.dev !== null && targetInfo.ino !== null) {
-    const defaultStat = await stat(layoutCatalog).catch(() => null);
-    if (defaultStat && defaultStat.dev === targetInfo.dev && defaultStat.ino === targetInfo.ino) {
-      return true;
-    }
+  if (!hasCustomCatalog) return true;
+  if (targetInfo.dev === null || targetInfo.ino === null) return false;
+  let defaultInfo;
+  try {
+    defaultInfo = await lstat(layoutCatalog);
+  } catch {
+    return false;
   }
-  return false;
+  const defaultTarget = defaultInfo.isSymbolicLink()
+    ? await stat(layoutCatalog).catch(() => defaultInfo)
+    : defaultInfo;
+  return defaultTarget.dev === targetInfo.dev && defaultTarget.ino === targetInfo.ino;
 }
 
 export async function runSourceReport(options: {
@@ -177,7 +174,11 @@ export async function runSourceReport(options: {
     ? resolveAbsolutePath(options.catalogPath)
     : layout.catalog;
   const targetInfo = await inspectCatalogFile(catalogPath);
-  const sameCatalog = await isSameCatalogTarget(catalogPath, layout.catalog, targetInfo);
+  const sameCatalog = await isSameCatalogTarget(
+    Boolean(options.catalogPath),
+    layout.catalog,
+    targetInfo,
+  );
   const defaultInfo = sameCatalog ? targetInfo : await inspectCatalogFile(layout.catalog);
   const defaultCatalogIssue = defaultInfo.issue;
   let entry: CatalogSkillEntry | undefined;
@@ -252,8 +253,10 @@ export async function runSourceReport(options: {
   });
 
   const nextSteps: string[] = [];
-  if (!runtime.readable)
-    nextSteps.push(`核对 catalog 记录路径及 SKILL.md；用 read ${name} --max-chars 1 复查。`);
+  if (!runtime.readable) {
+    const readTarget = options.catalogPath ? `${name} --catalog ${catalogPath}` : name;
+    nextSteps.push(`核对 catalog 记录路径及 SKILL.md；用 read ${readTarget} --max-chars 1 复查。`);
+  }
   if (copies.conflictBasis === "SKILL.md")
     nextSteps.push("按列出的路径核对 SKILL.md 与基准不同的版本，再选择要保留的副本。");
   else if (copies.conflictBasis === "tree")
@@ -325,7 +328,7 @@ export async function runSourceReport(options: {
       ...(defaultCatalogIssue && !sameCatalog
         ? [`  默认 catalog: invalid  ${layout.catalog}  ${defaultCatalogIssue}`]
         : []),
-      `  来源记录: ${entry?.provenance?.sourceRef ?? entry?.source ?? "unknown"}`,
+      `  来源记录: ${formatCatalogSource(entry)}`,
       `  runtime: ${runtime.readable === null ? "unknown" : runtime.readable ? "readable" : "unreadable"}  ${runtime.actual ?? runtime.path ?? "unknown"}${runtime.issue ? "  " + runtime.issue : ""}`,
       `  同名副本冲突=${copies.conflict ?? "unknown"}${copies.conflictBasis === "SKILL.md" ? "（SKILL.md 文件内容不同）" : copies.conflictBasis === "tree" ? "（完整目录树不同）" : ""}`,
       ...(reference

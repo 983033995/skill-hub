@@ -153,4 +153,49 @@ describe("catalog", () => {
       ).toThrowError(expect.objectContaining({ code: "E_PARSE" }));
     }
   });
+
+  it("rejects mismatched keys, duplicate names across keys, and invalid provenance fields", () => {
+    const valid = buildCatalog([sample]);
+    const validEntry = valid.skills[sample.name]!;
+    for (const skills of [
+      { wrongKey: validEntry },
+      { [sample.name]: validEntry, aliasKey: validEntry },
+      { aliasKey: validEntry, [sample.name]: validEntry },
+      { [sample.name]: { ...validEntry, provenance: { sourceRef: { toString: null } } } },
+      { [sample.name]: { ...validEntry, provenance: { scope: "global" } } },
+      { [sample.name]: { ...validEntry, provenance: { sourceType: "npm" } } },
+      { [sample.name]: { ...validEntry, provenance: { status: "archived" } } },
+      { [sample.name]: { ...validEntry, provenance: { revision: 123 } } },
+      { [sample.name]: { ...validEntry, provenance: { overlayOf: false } } },
+    ]) {
+      expect(() =>
+        parseCatalogJson(
+          JSON.stringify({ version: 1, updatedAt: valid.updatedAt, skills }),
+          "/tmp/catalog.json",
+        ),
+      ).toThrowError(expect.objectContaining({ code: "E_PARSE" }));
+    }
+
+    const withProvenance = parseCatalogJson(
+      JSON.stringify({
+        version: 1,
+        updatedAt: valid.updatedAt,
+        skills: {
+          [sample.name]: {
+            ...validEntry,
+            provenance: {
+              scope: "user",
+              sourceType: "local",
+              sourceRef: "/tmp/source",
+              revision: "abc123",
+              status: "active",
+              overlayOf: "base-skill",
+            },
+          },
+        },
+      }),
+      "/tmp/catalog.json",
+    );
+    expect(withProvenance.skills[sample.name]?.provenance?.sourceRef).toBe("/tmp/source");
+  });
 });

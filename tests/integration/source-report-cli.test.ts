@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import {
   chmod,
   cp,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -638,6 +639,11 @@ require("node:module").syncBuiltinESMExports();`,
     for (const skills of [
       { unrelated: null, demo: demoEntry },
       { demo: demoEntry, unrelated: null },
+      { wrongKey: demoEntry },
+      { demo: demoEntry, aliasKey: demoEntry },
+      { aliasKey: demoEntry, demo: demoEntry },
+      { demo: { ...(demoEntry as object), provenance: { sourceRef: { toString: null } } } },
+      { demo: { ...(demoEntry as object), provenance: { scope: "global" } } },
       { demo: null },
     ]) {
       await writeFile(
@@ -655,6 +661,10 @@ require("node:module").syncBuiltinESMExports();`,
         },
       });
       expect(report.data.nextSteps.join("\n")).not.toContain("update demo");
+
+      const textReport = await cli(["demo"], false);
+      expect(textReport.code).toBe(3);
+      expect(String(textReport.data)).toContain("来源记录:");
     }
 
     await writeFile(defaultCatalogPath, JSON.stringify(validCatalog));
@@ -665,6 +675,76 @@ require("node:module").syncBuiltinESMExports();`,
         runtime: { readable: true },
       },
     });
+  });
+
+  it("checks catalog identity by inode and keeps --catalog hint when runtime is unreadable", async () => {
+    const defaultCatalogPath = path.join(home, "catalog.json");
+    const validCatalog = JSON.parse(await readFile(defaultCatalogPath, "utf8")) as {
+      version: number;
+      updatedAt: string;
+      skills: Record<string, Record<string, unknown>>;
+    };
+    const otherHome = path.join(root, "other-home");
+    const aliasHome = path.join(root, "alias-home");
+    const hardlinkCatalog = path.join(root, "hardlink-catalog.json");
+    const unreadableCatalog = path.join(root, "unreadable-catalog.json");
+
+    await mkdir(otherHome, { recursive: true });
+    await writeFile(path.join(otherHome, "catalog.json"), JSON.stringify(validCatalog));
+    await symlink(otherHome, aliasHome);
+
+    await writeFile(defaultCatalogPath, "{broken");
+    const aliasReport = await cli(["demo", "--catalog", path.join(aliasHome, "catalog.json")]);
+    expect(aliasReport).toMatchObject({
+      code: 3,
+      data: {
+        catalog: { status: "present", defaultStatus: "invalid" },
+        runtime: { readable: true },
+      },
+    });
+    expect(aliasReport.data.nextSteps.join("\n")).not.toContain("update demo");
+
+    await link(defaultCatalogPath, hardlinkCatalog);
+    const brokenHardlinkReport = await cli(["demo", "--catalog", hardlinkCatalog]);
+    expect(brokenHardlinkReport).toMatchObject({
+      code: 3,
+      data: {
+        catalog: { status: "unknown", defaultStatus: "invalid" },
+        runtime: { readable: false },
+      },
+    });
+
+    await writeFile(defaultCatalogPath, JSON.stringify(validCatalog));
+    const fixedHardlinkReport = await cli(["demo", "--catalog", hardlinkCatalog]);
+    expect(fixedHardlinkReport).toMatchObject({
+      code: 0,
+      data: {
+        catalog: { status: "present", defaultStatus: "present" },
+        runtime: { readable: true },
+      },
+    });
+
+    await writeFile(
+      unreadableCatalog,
+      JSON.stringify({
+        version: 1,
+        updatedAt: validCatalog.updatedAt,
+        skills: {
+          demo: {
+            ...validCatalog.skills.demo,
+            path: path.join(root, "missing-runtime-skill"),
+          },
+        },
+      }),
+    );
+    const unreadableReport = await cli(["demo", "--catalog", unreadableCatalog]);
+    expect(unreadableReport.data).toMatchObject({
+      catalog: { status: "present", defaultStatus: "present" },
+      runtime: { readable: false },
+    });
+    expect(unreadableReport.data.nextSteps.join("\n")).toContain(
+      `read demo --catalog ${unreadableCatalog} --max-chars 1`,
+    );
   });
 
   it("returns the exact file path and hash from the same runtime read even if symlink swaps or disappears after close", async () => {

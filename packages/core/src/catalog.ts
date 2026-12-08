@@ -247,6 +247,10 @@ function validateCatalog(value: unknown, source: string): Catalog {
       details: { path: source },
     });
   }
+  const validScopes = new Set(["user", "workspace", "project"]);
+  const validSourceTypes = new Set(["local", "git", "registry", "generated"]);
+  const validStatuses = new Set(["active", "draft", "deprecated"]);
+  const seenNames = new Set<string>();
   for (const [key, rawEntry] of Object.entries(obj.skills as Record<string, unknown>)) {
     if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
       throw new SkillHubError({
@@ -256,9 +260,31 @@ function validateCatalog(value: unknown, source: string): Catalog {
       });
     }
     const entry = rawEntry as Record<string, unknown>;
+    const provenance =
+      entry.provenance !== undefined &&
+      entry.provenance !== null &&
+      typeof entry.provenance === "object" &&
+      !Array.isArray(entry.provenance)
+        ? (entry.provenance as Record<string, unknown>)
+        : null;
+    const provenanceInvalid =
+      entry.provenance !== undefined &&
+      (!provenance ||
+        (provenance.scope !== undefined &&
+          (typeof provenance.scope !== "string" || !validScopes.has(provenance.scope))) ||
+        (provenance.sourceType !== undefined &&
+          (typeof provenance.sourceType !== "string" ||
+            !validSourceTypes.has(provenance.sourceType))) ||
+        (provenance.status !== undefined &&
+          (typeof provenance.status !== "string" || !validStatuses.has(provenance.status))) ||
+        (provenance.sourceRef !== undefined && typeof provenance.sourceRef !== "string") ||
+        (provenance.revision !== undefined && typeof provenance.revision !== "string") ||
+        (provenance.overlayOf !== undefined && typeof provenance.overlayOf !== "string"));
     if (
       typeof entry.name !== "string" ||
       !entry.name.trim() ||
+      entry.name !== key ||
+      seenNames.has(entry.name) ||
       typeof entry.description !== "string" ||
       typeof entry.path !== "string" ||
       !entry.path.trim() ||
@@ -268,10 +294,7 @@ function validateCatalog(value: unknown, source: string): Catalog {
       (entry.keywords !== undefined &&
         (!Array.isArray(entry.keywords) || entry.keywords.some((k) => typeof k !== "string"))) ||
       (entry.source !== undefined && typeof entry.source !== "string") ||
-      (entry.provenance !== undefined &&
-        (!entry.provenance ||
-          typeof entry.provenance !== "object" ||
-          Array.isArray(entry.provenance)))
+      provenanceInvalid
     ) {
       throw new SkillHubError({
         code: "E_PARSE",
@@ -279,6 +302,7 @@ function validateCatalog(value: unknown, source: string): Catalog {
         details: { path: source, key },
       });
     }
+    seenNames.add(entry.name);
   }
 
   return {

@@ -18,7 +18,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCatalog, hashSkillTree, parseSkillMd, writeCatalog } from "@skill-hub/core";
+import {
+  buildCatalog,
+  hashSkillTree,
+  parseSkillMd,
+  validateReportName,
+  writeCatalog,
+} from "@skill-hub/core";
 
 const exec = promisify(execFile);
 const cliPath = fileURLToPath(new URL("../../apps/cli/dist/index.js", import.meta.url));
@@ -366,11 +372,125 @@ require("node:module").syncBuiltinESMExports();`,
       ["demo", "other"],
       ["demo,other"],
       ["../demo"],
+      ["---"],
       ["demo", "--apply"],
       ["demo", "--catalog"],
     ]) {
       expect(await cli(args)).toMatchObject({ code: 3, data: { code: "E_CONFIG" } });
     }
+    expect(() => validateReportName("---")).toThrowError(
+      expect.objectContaining({ code: "E_CONFIG" }),
+    );
+  });
+
+  it("blocks update precheck when another lock entry is malformed and recovers once fixed", async () => {
+    await writeFile(path.join(upstream, "attachment"), "v2");
+    const validLock = JSON.parse(await readFile(lockPath, "utf8"));
+
+    // 1. Target entry is valid and clean while a sibling entry is malformed: preserve target diagnostics but block update.
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        ...validLock,
+        skills: { ...validLock.skills, other: { type: "malformed sibling" } },
+      }),
+    );
+    const siblingBroken = await cli(["demo"]);
+    expect(siblingBroken).toMatchObject({
+      code: 3,
+      data: {
+        managed: {
+          lockStatus: "present",
+          lockValid: false,
+          localStatus: "clean",
+          upstreamStatus: "changed",
+          updateAvailable: true,
+          applyBlocked: true,
+        },
+        nextSteps: expect.arrayContaining([expect.stringContaining("managed lock")]),
+      },
+    });
+    expect(siblingBroken.data.nextSteps.join("\n")).not.toContain("update demo");
+
+    // 2. Target entry itself is malformed: lockStatus is unknown and update is blocked.
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 1,
+        skills: { demo: { type: "malformed target" } },
+      }),
+    );
+    expect(await cli(["demo"])).toMatchObject({
+      code: 3,
+      data: {
+        managed: {
+          lockStatus: "unknown",
+          lockValid: false,
+          source: null,
+          localStatus: "unknown",
+          applyBlocked: true,
+        },
+      },
+    });
+
+    // 3. Whole lock recovered: update is unblocked and update preview is suggested.
+    await writeFile(lockPath, JSON.stringify(validLock));
+    expect(await cli(["demo"])).toMatchObject({
+      code: 0,
+      data: {
+        managed: {
+          lockStatus: "present",
+          lockValid: true,
+          localStatus: "clean",
+          upstreamStatus: "changed",
+          updateAvailable: true,
+          applyBlocked: false,
+          issues: [],
+        },
+        nextSteps: expect.arrayContaining([expect.stringContaining("update demo")]),
+      },
+    });
+  });
+
+  it("blocks nested canonical .git metadata while permitting a safe root .git directory", async () => {
+    await mkdir(path.join(canonical, "sub"), { recursive: true });
+    await writeFile(path.join(canonical, "sub", "note"), "sub-v1");
+    const subHash = await hashSkillTree(canonical);
+    const validLock = JSON.parse(await readFile(lockPath, "utf8"));
+    validLock.skills.demo.treeHash = subHash;
+    await writeFile(lockPath, JSON.stringify(validLock));
+
+    await writeFile(path.join(upstream, "attachment"), "v2");
+    await mkdir(path.join(canonical, "sub", ".git"), { recursive: true });
+    const nestedGit = await cli(["demo"]);
+    expect(nestedGit).toMatchObject({
+      code: 3,
+      data: {
+        managed: {
+          localStatus: "clean",
+          upstreamStatus: "changed",
+          canonicalGitSafe: false,
+          applyBlocked: true,
+        },
+      },
+    });
+    expect(nestedGit.data.nextSteps.join("\n")).not.toContain("update demo");
+
+    await rm(path.join(canonical, "sub", ".git"), { recursive: true, force: true });
+    await mkdir(path.join(canonical, ".git"), { recursive: true });
+    expect(await cli(["demo"])).toMatchObject({
+      code: 0,
+      data: {
+        managed: {
+          localStatus: "clean",
+          upstreamStatus: "changed",
+          canonicalGitSafe: true,
+          applyBlocked: false,
+          issues: [],
+        },
+        nextSteps: expect.arrayContaining([expect.stringContaining("update demo")]),
+      },
+    });
   });
 
   it("does not scan siblings when runtime fallback would need the entire store", async () => {

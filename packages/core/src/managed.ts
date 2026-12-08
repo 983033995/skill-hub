@@ -411,7 +411,7 @@ async function directoryExists(pathname: string): Promise<boolean> {
   }
 }
 
-async function rejectCanonicalGitMetadata(
+export async function rejectCanonicalGitMetadata(
   skillPath: string,
   name: string,
   allowRoot = true,

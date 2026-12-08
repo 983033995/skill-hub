@@ -22,6 +22,7 @@ export class Bm25Router implements RouterEngine {
   private readonly b: number;
 
   private readonly localKeywords?: ReadonlyMap<string, readonly string[]>;
+  private builtLocalKeywords = new Map<string, readonly string[]>();
 
   constructor(options?: {
     k1?: number;
@@ -36,6 +37,7 @@ export class Bm25Router implements RouterEngine {
   async build(skills: SkillMeta[]): Promise<void> {
     this.docs = [];
     this.df = new Map();
+    const nextBuiltLocalKeywords = new Map<string, readonly string[]>();
     let totalLen = 0;
 
     for (const meta of skills) {
@@ -54,10 +56,15 @@ export class Bm25Router implements RouterEngine {
       const local = this.localKeywords?.get(meta.name);
       if (local?.length) {
         const declared = new Set(tokenize((meta.keywords ?? []).join(" ")));
+        let applied = false;
         for (const term of tokenize(local.join(" "))) {
           // Private hints sit between descriptions (1) and author keywords (3).
-          if (!declared.has(term)) tf.set(term, (tf.get(term) ?? 0) + 1.5);
+          if (!declared.has(term)) {
+            tf.set(term, (tf.get(term) ?? 0) + 1.5);
+            applied = true;
+          }
         }
+        if (applied) nextBuiltLocalKeywords.set(meta.name, [...local]);
       }
       for (const term of tf.keys()) {
         this.df.set(term, (this.df.get(term) ?? 0) + 1);
@@ -66,16 +73,17 @@ export class Bm25Router implements RouterEngine {
       totalLen += length;
     }
 
+    this.builtLocalKeywords = nextBuiltLocalKeywords;
     this.avgdl = this.docs.length > 0 ? totalLen / this.docs.length : 0;
   }
 
   private keywordText(meta: SkillMeta): string {
-    return [...(meta.keywords ?? []), ...(this.localKeywords?.get(meta.name) ?? [])].join(" ");
+    return [...(meta.keywords ?? []), ...(this.builtLocalKeywords.get(meta.name) ?? [])].join(" ");
   }
 
   /** 将 BM25 运行时状态转换为可落盘、可重新加载的 JSON artifact。 */
   toArtifact(): Bm25IndexArtifact {
-    if (this.localKeywords?.size) throw new Error("本地检索词仅用于内存路由，不可写入共享索引");
+    if (this.builtLocalKeywords.size) throw new Error("本地检索词仅用于内存路由，不可写入共享索引");
     return {
       version: 2,
       engine: "bm25",
@@ -105,6 +113,7 @@ export class Bm25Router implements RouterEngine {
       tf: new Map(Object.entries(doc.tf)),
       length: doc.length,
     }));
+    this.builtLocalKeywords = new Map();
     this.avgdl = artifact.avgdl;
   }
 

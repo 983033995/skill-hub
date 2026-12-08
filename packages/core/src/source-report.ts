@@ -6,6 +6,7 @@ import {
   MANAGED_LOCK_FILENAME,
   inspectCanonicalSkill,
   readManagedLock,
+  rejectCanonicalGitMetadata,
   sourceForLockedSkill,
   type ManagedSourceLock,
 } from "./managed.js";
@@ -88,12 +89,15 @@ async function inspectManifest(name: string, directory: string, requireDeclaredN
 }
 
 export function validateReportName(name: string) {
-  if (
-    !/^[a-z0-9._-]+$/.test(name) ||
-    name === "." ||
-    name === ".." ||
-    normalizeSkillName(name) !== name
-  )
+  let normalized: string | undefined;
+  if (/^[a-z0-9._-]+$/.test(name) && name !== "." && name !== "..") {
+    try {
+      normalized = normalizeSkillName(name);
+    } catch {
+      normalized = undefined;
+    }
+  }
+  if (normalized !== name)
     throw new SkillHubError({
       code: "E_CONFIG",
       message: "source-report 需要一个精确的 Skill 名称",
@@ -158,12 +162,17 @@ async function inspectLock(name: string, stateDir: string, canonical: Copy) {
   const lockPath = path.join(stateDir, MANAGED_LOCK_FILENAME);
   let source: ManagedSourceLock | null = null;
   let lockStatus: "present" | "unmanaged" | "unknown" = "unknown";
+  let lockValid = false;
   const issues: string[] = [];
   try {
     const { skills } = await readManagedLock(stateDir, name);
     source = Object.hasOwn(skills, name) ? skills[name]! : null;
     lockStatus = source ? "present" : "unmanaged";
+    lockValid = true;
+    // Update previews validate the entire managed lock, not only the target entry.
+    await readManagedLock(stateDir);
   } catch (error) {
+    lockValid = false;
     issues.push(String(error));
   }
   let currentTreeHash = canonical.treeHash ?? null;
@@ -173,6 +182,19 @@ async function inspectLock(name: string, stateDir: string, canonical: Copy) {
       currentTreeHash =
         (await inspectCanonicalSkill(path.dirname(canonical.path), name))?.treeHash ?? null;
     } catch (error) {
+      issues.push(String(error));
+    }
+  }
+  let canonicalGitSafe = true;
+  if (
+    source &&
+    (canonical.status === "directory" ||
+      (canonical.status === "blocked" && Boolean(currentTreeHash)))
+  ) {
+    try {
+      await rejectCanonicalGitMetadata(canonical.actual ?? canonical.path, name);
+    } catch (error) {
+      canonicalGitSafe = false;
       issues.push(String(error));
     }
   }
@@ -213,6 +235,8 @@ async function inspectLock(name: string, stateDir: string, canonical: Copy) {
   return {
     lockPath,
     lockStatus,
+    lockValid,
+    canonicalGitSafe,
     source,
     localStatus,
     currentTreeHash,
@@ -221,7 +245,8 @@ async function inspectLock(name: string, stateDir: string, canonical: Copy) {
     sourceTreeHash,
     updateAvailable: upstreamStatus === "unknown" ? null : upstreamStatus === "changed",
     // Managed update only. Agent copy conflicts have a separate scope.
-    applyBlocked: localStatus !== "clean" || upstreamStatus === "unknown",
+    applyBlocked:
+      !lockValid || !canonicalGitSafe || localStatus !== "clean" || upstreamStatus === "unknown",
     issues,
   };
 }

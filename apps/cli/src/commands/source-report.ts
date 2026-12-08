@@ -119,7 +119,10 @@ export async function runSourceReport(options: {
     nextSteps.push("核对被阻止的路径、文件类型或访问权限后重新检查。");
   if (managed.lockStatus === "unmanaged")
     nextSteps.push("没有此技能的来源锁；确认同内容的明确来源后才可预览 adopt。");
-  if (managed.lockStatus === "unknown") nextSteps.push("核对 managed lock 的格式、权限和备份。");
+  if (managed.lockStatus === "unknown" || !managed.lockValid)
+    nextSteps.push("核对 managed lock 的格式、权限和备份。");
+  if (!managed.canonicalGitSafe)
+    nextSteps.push("核对 canonical 中的 .git 元数据或内部链接，不能直接更新覆盖。");
   if (managed.localStatus === "modified")
     nextSteps.push("保留并核对 canonical 本地修改，不能直接更新覆盖。");
   if (managed.localStatus === "blocked" || managed.localStatus === "missing")

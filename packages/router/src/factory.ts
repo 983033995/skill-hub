@@ -5,7 +5,7 @@
 import type { SkillMeta } from "@skill-hub/core";
 import type { RouterEngineId } from "@skill-hub/shared";
 import type { SkillScope } from "@skill-hub/shared";
-import { createBm25Router } from "./bm25.js";
+import { Bm25Router, createBm25Router } from "./bm25.js";
 import { createExternalRouter } from "./external.js";
 import { createTypeSafeRouter } from "./typesafe.js";
 import type { RankedSkill, RouteQuery, RouterDecision, RouterEngine } from "./types.js";
@@ -14,6 +14,8 @@ import { filterByScope, type ScopeFilter } from "./scope.js";
 
 export interface CreateRouterOptions {
   engine?: RouterEngineId | string;
+  /** Applied only to explicit offline BM25. */
+  localKeywords?: ReadonlyMap<string, readonly string[]>;
   /** 外部/hybrid 失败时是否降级 bm25，默认 true */
   allowDegrade?: boolean;
   profilesDir?: string;
@@ -32,7 +34,10 @@ export async function createRouterEngine(options: CreateRouterOptions = {}): Pro
 
   if (want === "bm25" || want === "hybrid") {
     // hybrid v0.1：仍用 bm25（后续可加向量侧）
-    const engine = createBm25Router();
+    const engine =
+      want === "bm25" && options.localKeywords?.size
+        ? new Bm25Router({ localKeywords: options.localKeywords })
+        : createBm25Router();
     return {
       engine,
       engineId: want === "hybrid" ? "hybrid-bm25" : "bm25",
@@ -90,6 +95,8 @@ export interface RouteWithProfileOptions {
   skills: SkillMeta[];
   /** freshness 已确认且候选未做 profile/scope 过滤时可直接复用持久化引擎。 */
   prebuiltEngine?: RouterEngine;
+  /** Only explicit offline BM25 may consume these private terms. */
+  localKeywords?: ReadonlyMap<string, readonly string[]>;
 }
 
 export interface RouteWithProfileResult {
@@ -104,6 +111,7 @@ export interface RouteWithProfileResult {
   scope: SkillScope[] | null;
   scopeMatched: number | null;
   candidateCount: number;
+  localKeywordsApplied?: boolean;
 }
 
 /**
@@ -137,6 +145,14 @@ export async function routeWithProfile(
     profileFallback = filtered.fallback;
   }
 
+  const mayUseLocalKeywords = Boolean(
+    !options.prebuiltEngine &&
+    (options.engine ?? "bm25") === "bm25" &&
+    options.localKeywords?.size &&
+    !/^[\u4e00-\u9fff]$/.test(options.text.trim()) &&
+    skills.some((s) => options.localKeywords!.has(s.name)),
+  );
+
   const bundle = options.prebuiltEngine
     ? {
         engine: options.prebuiltEngine,
@@ -146,10 +162,15 @@ export async function routeWithProfile(
     : await createRouterEngine({
         engine: options.engine,
         profilesDir: options.profilesDir,
+        localKeywords: mayUseLocalKeywords ? options.localKeywords : undefined,
       });
 
   try {
     if (!options.prebuiltEngine) await bundle.engine.build(skills);
+    const localKeywordsApplied =
+      !options.prebuiltEngine && bundle.engine instanceof Bm25Router
+        ? bundle.engine.hasAppliedLocalKeywords()
+        : false;
     const results = await bundle.engine.query({
       text: options.text,
       topK: options.topK ?? 5,
@@ -169,6 +190,7 @@ export async function routeWithProfile(
       scope: scopeValues,
       scopeMatched,
       candidateCount: skills.length,
+      localKeywordsApplied,
     };
   } catch (err) {
     // external 运行时失败 → 降级 bm25
@@ -192,6 +214,7 @@ export async function routeWithProfile(
         scope: scopeValues,
         scopeMatched,
         candidateCount: skills.length,
+        localKeywordsApplied: false,
       };
     }
     throw err;

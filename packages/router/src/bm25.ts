@@ -21,14 +21,23 @@ export class Bm25Router implements RouterEngine {
   private readonly k1: number;
   private readonly b: number;
 
-  constructor(options?: { k1?: number; b?: number }) {
+  private readonly localKeywords?: ReadonlyMap<string, readonly string[]>;
+  private builtLocalKeywords = new Map<string, readonly string[]>();
+
+  constructor(options?: {
+    k1?: number;
+    b?: number;
+    localKeywords?: ReadonlyMap<string, readonly string[]>;
+  }) {
+    this.localKeywords = options?.localKeywords;
     this.k1 = options?.k1 ?? 1.2;
     this.b = options?.b ?? 0.75;
   }
 
   async build(skills: SkillMeta[]): Promise<void> {
-    this.docs = [];
-    this.df = new Map();
+    const nextDocs: DocEntry[] = [];
+    const nextDf = new Map<string, number>();
+    const nextBuiltLocalKeywords = new Map<string, readonly string[]>();
     let totalLen = 0;
 
     for (const meta of skills) {
@@ -42,19 +51,45 @@ export class Bm25Router implements RouterEngine {
           tf.set(term, (tf.get(term) ?? 0) + weight);
         }
       }
-      for (const term of tf.keys()) {
-        this.df.set(term, (this.df.get(term) ?? 0) + 1);
-      }
+      // Private vocabulary is a search hint, not extra document content.
       const length = [...tf.values()].reduce((sum, weight) => sum + weight, 0) || 1;
-      this.docs.push({ meta, tf, length });
+      const local = this.localKeywords?.get(meta.name);
+      if (local?.length) {
+        const declared = new Set(tokenize((meta.keywords ?? []).join(" ")));
+        let applied = false;
+        for (const term of tokenize(local.join(" "))) {
+          // Private hints sit between descriptions (1) and author keywords (3).
+          if (!declared.has(term)) {
+            tf.set(term, (tf.get(term) ?? 0) + 1.5);
+            applied = true;
+          }
+        }
+        if (applied) nextBuiltLocalKeywords.set(meta.name, [...local]);
+      }
+      for (const term of tf.keys()) {
+        nextDf.set(term, (nextDf.get(term) ?? 0) + 1);
+      }
+      nextDocs.push({ meta, tf, length });
       totalLen += length;
     }
 
-    this.avgdl = this.docs.length > 0 ? totalLen / this.docs.length : 0;
+    this.docs = nextDocs;
+    this.df = nextDf;
+    this.builtLocalKeywords = nextBuiltLocalKeywords;
+    this.avgdl = nextDocs.length > 0 ? totalLen / nextDocs.length : 0;
+  }
+
+  private keywordText(meta: SkillMeta): string {
+    return [...(meta.keywords ?? []), ...(this.builtLocalKeywords.get(meta.name) ?? [])].join(" ");
+  }
+
+  hasAppliedLocalKeywords(): boolean {
+    return this.builtLocalKeywords.size > 0;
   }
 
   /** 将 BM25 运行时状态转换为可落盘、可重新加载的 JSON artifact。 */
   toArtifact(): Bm25IndexArtifact {
+    if (this.builtLocalKeywords.size) throw new Error("本地检索词仅用于内存路由，不可写入共享索引");
     return {
       version: 2,
       engine: "bm25",
@@ -84,6 +119,7 @@ export class Bm25Router implements RouterEngine {
       tf: new Map(Object.entries(doc.tf)),
       length: doc.length,
     }));
+    this.builtLocalKeywords = new Map();
     this.avgdl = artifact.avgdl;
   }
 
@@ -134,7 +170,7 @@ export class Bm25Router implements RouterEngine {
 
         if (doc.meta.name.includes(term) || tokenize(doc.meta.name).includes(term)) {
           reasons.push(`name_token:${term}`);
-        } else if (tokenize((doc.meta.keywords ?? []).join(" ")).includes(term)) {
+        } else if (tokenize(this.keywordText(doc.meta)).includes(term)) {
           reasons.push(`keyword_hit:${term}`);
         } else {
           reasons.push(`desc_hit:${term}`);

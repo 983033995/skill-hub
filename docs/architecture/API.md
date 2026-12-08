@@ -115,6 +115,8 @@ skill-hub route "<query>" [--top-k 5] [--scope user|workspace|project] [--profil
 
 **JSON 结果**含：`engine`、`profile`、`scope`、`scope_matched`、`profile_matched`、`candidate_count`、`index_fresh`、`index_source`、`index_rebuild_recommended`、`index_reason`、`decision`、`results[]`；每个结果带 `provenance`。使用 Jev 时 `decision` 包含 `kind`、`model`、`selected`、官方 `confidence`、`selected_probability`、`none_probability`、`threshold`、`escalation_recommended` 与按 Skill 名称映射的 `probabilities`，BM25、空候选或降级时为 `null`。显式 scope 无命中时不会回退到全量候选。
 
+**本地检索词（仅离线 BM25）**：给发起查询的 CLI、stdio MCP 或 Web 进程显式设置 `SKILL_HUB_BM25_KEYWORDS=/absolute/terms.json`。文件示例：`{"browser-demo":["网页截图","浏览器表单验收"]}`。须是 ≤64 KiB 的普通 JSON 文件（最终路径不能是软链）；配置错误显式报 E_CONFIG。按已登记名称补充关键词，仅在内存匹配和计分，返回元数据仍为原 catalog；同一库、相同作用域和 profile 筛选，无匹配名称不改排名。单个汉字沿用原检索，避免把歧义变为个人偏好。默认不加载，不写 catalog/索引，不传 Jev。启用时原 artifact 仍可 fresh，index_source 指示实际内存构建；取消变量后恢复原行为。关键词能提高召回，也可能误召回，应以独立改写和无需技能样本验收。
+
 `external-typesafe` 使用 Jev 对 Skill 的 `name/description/keywords` 做 Choice 概率排序，不上传 `SKILL.md` 正文；缺少 `TYPESAFE_API_KEY`、请求失败或响应异常时自动降级 BM25。成功调用时结果包含只读 `decision` 元数据（选择、概率、置信度和升级建议），供上层决定是否交给更强模型或人工复核；它不触发任何执行动作。默认引擎仍为 `bm25`，使用 `--engine external-typesafe` 显式启用。
 
 TypeScript `TypeSafeRouterEngine` 实例另提供 `getLastRequestMetrics()`，供显式 opt-in 评估读取最近一次 query attempt 的响应 model、往返 `latencyMs`、API 返回的 input/output token counts 与 HTTP/JSON 完成状态。未报告或格式不合法的 usage 显示为 `null`；失败请求有延迟但没有 token counts；未发 HTTP 请求时返回 `undefined`。它是与 `getDecision()` 相同的实例级快照，不是并发 query 的逐请求结果。此对象不含 query、Skill metadata 或 API Key，不进入 CLI/MCP 返回值，也不自行估算 USD 成本；BM25 引擎没有 Jev usage/escalation 指标。
@@ -348,6 +350,7 @@ skill-hub migrate-source <name> --source <local-path|owner/repo|https://github.c
 skill-hub check-updates [name,...] [--json]
 skill-hub rollback <name> --from <managed-backup-skill-path> [--dry-run | --apply --yes]
 skill-hub list [name,...]
+skill-hub source-report <name> [--catalog /absolute/catalog.json] [--json]
 skill-hub takeover [--include-plugins] [--out report.json]
 ```
 
@@ -373,6 +376,7 @@ skill-hub takeover [--include-plugins] [--out report.json]
 - `managed-lock.json`：`version: 1`、`skills[name]: {type: local|github, path?|url?, ref?, commit?, subpath, overlayOf?, treeHash}`。`overlayOf` 是可选的 base Skill 名，旧锁缺省兼容。临时文件 + rename 更新；坏 JSON/schema 拒绝。安装器不在锁或错误详情中记录凭据 URL。
 - catalog 写入通过同目录 `<catalog>.lock` 排他锁串行。`updateCatalog(path, callback)` 在锁内重读最新 catalog 后执行合并并原子替换；CLI managed、ingest、index rebuild/init 使用该 read-modify-write 入口。直接 `writeCatalog(path, snapshot)` 仍表示整份替换，不应拿旧快照覆盖并发修改。锁竞争返回 E_CONFLICT，不自动排队重试；锁文件若因进程崩溃残留，需人工确认无写进程后清理。
 - 实际 managed 写入成功后 CLI 增量更新 catalog/history 并构建当前配置 index。若后续 catalog/index 失败，命令报错但已完成的目录/锁事务不会跨包自动回滚；用 `list` 检查，并运行 `index --rebuild` 恢复索引。
+- `source-report <name>` 只读、默认且始终不联网，不写 usage。分别报告 catalog/实际 runtime 可读性、已启用 Agent 和显式来源的同名直属路径、受管锁和本地修改，以及处理建议。外部根链接仅核对同名普通 SKILL.md（≤1 MiB），不遍历其附件。`copies.conflict=true` 有实际正文或完整目录差异，`null` 表示证据不足；正文相同不证明附件相同。它不扫描全部嵌套路径，需全量盘点用 takeover。Git 来源未核实显示 unknown 而非最新；本地缺失来源应先核对迁移依据。操作失败或部分诊断可能退出 3；读取结果不授权更新或覆盖。
 - takeover 输出 summary、roots、skills（ready/import/conflict/blocked）、external、issues。只读取配置的 canonical/agents/sources；include-plugins 额外读取已知 Codex/Claude 缓存及 Codex .system。external 不进入独立 Skill 冲突合并。
 - Git dry-run 可克隆临时目录并清理；不写 Hub/canonical/Agent。Git 不执行仓库 scripts/hooks，不使用全局 Git 配置或继承 GIT_* 路径配置；本轮网络能力面向公开 GitHub。
 

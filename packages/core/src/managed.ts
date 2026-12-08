@@ -7,6 +7,7 @@
 
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { constants } from "node:fs";
 import {
   cp,
   lstat,
@@ -411,7 +412,7 @@ async function directoryExists(pathname: string): Promise<boolean> {
   }
 }
 
-async function rejectCanonicalGitMetadata(
+export async function rejectCanonicalGitMetadata(
   skillPath: string,
   name: string,
   allowRoot = true,
@@ -471,7 +472,7 @@ async function rejectCanonicalGitMetadata(
   await visit(root, new Set());
 }
 
-async function inspectCanonicalSkill(
+export async function inspectCanonicalSkill(
   canonicalRoot: string,
   name: string,
 ): Promise<ExistingSkill | undefined> {
@@ -802,7 +803,7 @@ function validateManagedSourceLock(name: string, value: unknown): ManagedSourceL
   };
 }
 
-async function readManagedLock(stateRoot: string): Promise<ManagedLockFile> {
+export async function readManagedLock(stateRoot: string): Promise<ManagedLockFile> {
   const lockPath = safeChild(stateRoot, MANAGED_LOCK_FILENAME, "managed lock");
   try {
     return await readManagedLockFile(lockPath, "managed lock");
@@ -846,6 +847,127 @@ async function readManagedLockFile(filePath: string, label: string): Promise<Man
     skills[name] = validateManagedSourceLock(name, source);
   }
   return { version: 1, skills };
+}
+
+export interface ManagedLockInspection {
+  lockPath: string;
+  lockStatus: "present" | "unmanaged" | "unknown";
+  lockValid: boolean;
+  source: ManagedSourceLock | null;
+  issues: string[];
+}
+
+export async function inspectManagedLockForReport(
+  stateRoot: string,
+  targetName: string,
+): Promise<ManagedLockInspection> {
+  const lockPath = safeChild(stateRoot, MANAGED_LOCK_FILENAME, "managed lock");
+  let raw: string;
+  try {
+    const info = await lstat(lockPath);
+    if (info.isSymbolicLink() || !info.isFile()) {
+      throw configError("managed lock 不能是 symlink 或目录", { path: lockPath });
+    }
+    const handle = await open(
+      lockPath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile()) {
+        throw configError("managed lock 不能是 symlink 或目录", { path: lockPath });
+      }
+      raw = await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (isErrno(error, "ENOENT")) {
+      return { lockPath, lockStatus: "unmanaged", lockValid: true, source: null, issues: [] };
+    }
+    return {
+      lockPath,
+      lockStatus: "unknown",
+      lockValid: false,
+      source: null,
+      issues: [String(error)],
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return {
+      lockPath,
+      lockStatus: "unknown",
+      lockValid: false,
+      source: null,
+      issues: [
+        String(
+          new SkillHubError({
+            code: "E_CONFIG",
+            message: "managed lock 不是有效 JSON",
+            details: { path: lockPath },
+            cause: error,
+          }),
+        ),
+      ],
+    };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      lockPath,
+      lockStatus: "unknown",
+      lockValid: false,
+      source: null,
+      issues: [String(configError("managed lock 必须是对象", { path: lockPath }))],
+    };
+  }
+  const root = parsed as { version?: unknown; skills?: unknown };
+  if (
+    root.version !== 1 ||
+    !root.skills ||
+    typeof root.skills !== "object" ||
+    Array.isArray(root.skills)
+  ) {
+    return {
+      lockPath,
+      lockStatus: "unknown",
+      lockValid: false,
+      source: null,
+      issues: [String(configError("managed lock schema 无效", { path: lockPath }))],
+    };
+  }
+
+  const entries = root.skills as Record<string, unknown>;
+  let source: ManagedSourceLock | null = null;
+  let lockStatus: "present" | "unmanaged" | "unknown" = "unmanaged";
+  let lockValid = true;
+  const issues: string[] = [];
+
+  if (Object.hasOwn(entries, targetName)) {
+    try {
+      source = validateManagedSourceLock(targetName, entries[targetName]);
+      lockStatus = "present";
+    } catch (error) {
+      lockStatus = "unknown";
+      lockValid = false;
+      issues.push(String(error));
+    }
+  }
+
+  for (const [entryName, entryValue] of Object.entries(entries)) {
+    if (entryName === targetName) continue;
+    try {
+      validateManagedSourceLock(entryName, entryValue);
+    } catch (error) {
+      lockValid = false;
+      issues.push(String(error));
+    }
+  }
+
+  return { lockPath, lockStatus, lockValid, source, issues };
 }
 
 async function unlinkIfPresent(file: string): Promise<void> {
@@ -931,7 +1053,7 @@ function canonicalMeta(meta: SkillMeta, destination: string, source: ManagedSour
   };
 }
 
-async function sourceForLockedSkill(
+export async function sourceForLockedSkill(
   name: string,
   lock: ManagedSourceLock,
   resolveCheckout: typeof checkoutGithub = checkoutGithub,

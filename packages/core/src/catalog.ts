@@ -97,6 +97,23 @@ export function upsertSkills(
   return { catalog: next, skipped, updated };
 }
 
+export function parseCatalogJson(raw: string, filePath: string): Catalog {
+  const abs = resolveAbsolutePath(filePath);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch (err) {
+    throw new SkillHubError({
+      code: "E_PARSE",
+      message: `catalog JSON 无效: ${abs}`,
+      details: { path: abs },
+      cause: err,
+    });
+  }
+
+  return validateCatalog(parsed, abs);
+}
+
 export async function readCatalog(filePath: string): Promise<Catalog> {
   const abs = resolveAbsolutePath(filePath);
   let raw: string;
@@ -111,19 +128,7 @@ export async function readCatalog(filePath: string): Promise<Catalog> {
     });
   }
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw) as unknown;
-  } catch (err) {
-    throw new SkillHubError({
-      code: "E_PARSE",
-      message: `catalog JSON 无效: ${abs}`,
-      details: { path: abs },
-      cause: err,
-    });
-  }
-
-  return validateCatalog(parsed, abs);
+  return parseCatalogJson(raw, abs);
 }
 
 export async function writeCatalog(filePath: string, catalog: Catalog): Promise<void> {

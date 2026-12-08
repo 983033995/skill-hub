@@ -9,8 +9,8 @@
 import { lstat, readdir, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { constants } from "node:fs";
-import type { SkillMeta } from "@skill-hub/core";
-import { sha256Content } from "@skill-hub/core";
+import type { Catalog, SkillMeta } from "@skill-hub/core";
+import { catalogToSkillMetas, sha256Content } from "@skill-hub/core";
 import { SkillHubError, isPathInside } from "@skill-hub/shared";
 import { loadHubSkills } from "./hub-service.js";
 import { loadTaxonomy, tagSkill, type SkillTag } from "./taxonomy.js";
@@ -174,6 +174,7 @@ async function readSkillContent(
     maxChars?: number;
     catalogPath?: string;
     configPath?: string;
+    catalog?: Catalog;
   },
   readLimit = MAX_READ_MAX_CHARS,
 ): Promise<SkillReadResult> {
@@ -185,7 +186,12 @@ async function readSkillContent(
     readLimit,
     1,
   );
-  const skill = await loadRuntimeSkill(options.name, options.catalogPath, options.configPath);
+  const skill = await loadRuntimeSkill(
+    options.name,
+    options.catalogPath,
+    options.configPath,
+    options.catalog,
+  );
   const file = normalizeRelativePath(options.file ?? "SKILL.md", "file", false);
   const target = await resolveInsideSkill(skill, file, "文件");
   if (!(await stat(target.realPath)).isFile()) {
@@ -254,10 +260,13 @@ async function loadRuntimeSkill(
   nameInput: string,
   catalogPath?: string,
   configPath?: string,
+  catalog?: Catalog,
 ): Promise<RuntimeSkill> {
   const name = nameInput.trim();
   if (!name) throw new SkillHubError({ code: "E_CONFIG", message: "需要 skill name" });
-  const { skills } = await loadHubSkills({ catalogPath, configPath });
+  const skills = catalog
+    ? catalogToSkillMetas(catalog)
+    : (await loadHubSkills({ catalogPath, configPath })).skills;
   const meta = skills.find((skill) => skill.name === name);
   if (!meta) {
     throw new SkillHubError({

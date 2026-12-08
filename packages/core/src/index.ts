@@ -56,6 +56,7 @@ export {
   catalogHash,
   catalogToSkillMetas,
   createEmptyCatalog,
+  parseCatalogJson,
   readCatalog,
   skillMetaToCatalogEntry,
   upsertSkills,

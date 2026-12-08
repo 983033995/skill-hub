@@ -72,6 +72,9 @@ describe("persistent index freshness", () => {
       const ambiguous = await skillSearch({ ...query, query: "稿" });
       expect(ambiguous.indexSource).toBe("persistent");
       expect(ambiguous.results).toEqual([]);
+      const emptyScope = await skillSearch({ ...query, scope: "project" });
+      expect(emptyScope.candidateCount).toBe(0);
+      expect(emptyScope.indexReason).not.toContain("已应用本地 BM25 检索词");
       await writeFile(file, "{");
       await expect(skillSearch(query)).rejects.toMatchObject({ code: "E_CONFIG" });
       const linked = path.join(dir, "linked-terms.json");

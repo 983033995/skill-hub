@@ -3,12 +3,10 @@ import { lstat, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { isPathInside, normalizeSkillName, SkillHubError, type HubConfig } from "@skill-hub/shared";
 import {
-  MANAGED_LOCK_FILENAME,
   inspectCanonicalSkill,
-  readManagedLock,
+  inspectManagedLockForReport,
   rejectCanonicalGitMetadata,
   sourceForLockedSkill,
-  type ManagedSourceLock,
 } from "./managed.js";
 import { hashSkillTree } from "./tree.js";
 import { asString, splitFrontmatter } from "./frontmatter.js";
@@ -159,22 +157,10 @@ async function inspectCopy(
 }
 
 async function inspectLock(name: string, stateDir: string, canonical: Copy) {
-  const lockPath = path.join(stateDir, MANAGED_LOCK_FILENAME);
-  let source: ManagedSourceLock | null = null;
-  let lockStatus: "present" | "unmanaged" | "unknown" = "unknown";
-  let lockValid = false;
-  const issues: string[] = [];
-  try {
-    const { skills } = await readManagedLock(stateDir, name);
-    source = Object.hasOwn(skills, name) ? skills[name]! : null;
-    lockStatus = source ? "present" : "unmanaged";
-    lockValid = true;
-    // Update previews validate the entire managed lock, not only the target entry.
-    await readManagedLock(stateDir);
-  } catch (error) {
-    lockValid = false;
-    issues.push(String(error));
-  }
+  const { lockPath, lockStatus, lockValid, source, issues } = await inspectManagedLockForReport(
+    stateDir,
+    name,
+  );
   let currentTreeHash = canonical.treeHash ?? null;
   if (source && canonical.status === "blocked") {
     // The lock tracks payload, not frontmatter validity (e.g. a deleted SKILL.md).

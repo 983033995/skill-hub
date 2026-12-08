@@ -35,8 +35,8 @@ export class Bm25Router implements RouterEngine {
   }
 
   async build(skills: SkillMeta[]): Promise<void> {
-    this.docs = [];
-    this.df = new Map();
+    const nextDocs: DocEntry[] = [];
+    const nextDf = new Map<string, number>();
     const nextBuiltLocalKeywords = new Map<string, readonly string[]>();
     let totalLen = 0;
 
@@ -67,14 +67,16 @@ export class Bm25Router implements RouterEngine {
         if (applied) nextBuiltLocalKeywords.set(meta.name, [...local]);
       }
       for (const term of tf.keys()) {
-        this.df.set(term, (this.df.get(term) ?? 0) + 1);
+        nextDf.set(term, (nextDf.get(term) ?? 0) + 1);
       }
-      this.docs.push({ meta, tf, length });
+      nextDocs.push({ meta, tf, length });
       totalLen += length;
     }
 
+    this.docs = nextDocs;
+    this.df = nextDf;
     this.builtLocalKeywords = nextBuiltLocalKeywords;
-    this.avgdl = this.docs.length > 0 ? totalLen / this.docs.length : 0;
+    this.avgdl = nextDocs.length > 0 ? totalLen / nextDocs.length : 0;
   }
 
   private keywordText(meta: SkillMeta): string {

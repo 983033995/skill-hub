@@ -1,11 +1,13 @@
-import { lstat, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   inspectSourceReport,
   loadHubConfig,
-  readCatalog,
+  parseCatalogJson,
   resolveHubConfigPaths,
   validateReportName,
+  type Catalog,
   type CatalogSkillEntry,
 } from "@skill-hub/core";
 import { skillRead, withUsageScope } from "@skill-hub/router";
@@ -16,6 +18,60 @@ import {
   SkillHubError,
 } from "@skill-hub/shared";
 import { printJson, printLines } from "../output.js";
+
+async function inspectCatalogFile(filePath: string): Promise<{
+  path: string;
+  status: "present" | "missing" | "unknown";
+  catalog: Catalog | null;
+  code: string | null;
+  issue: string | null;
+}> {
+  try {
+    const info = await lstat(filePath);
+    if (info.isSymbolicLink() || !info.isFile()) {
+      return {
+        path: filePath,
+        status: "unknown",
+        catalog: null,
+        code: "E_PATH",
+        issue: "catalog 必须是普通非软链文件",
+      };
+    }
+    const handle = await open(
+      filePath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    let raw: string;
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile()) {
+        return {
+          path: filePath,
+          status: "unknown",
+          catalog: null,
+          code: "E_PATH",
+          issue: "catalog 必须是普通非软链文件",
+        };
+      }
+      raw = await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
+    const catalog = parseCatalogJson(raw, filePath);
+    return { path: filePath, status: "present", catalog, code: null, issue: null };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { path: filePath, status: "missing", catalog: null, code: null, issue: null };
+    }
+    return {
+      path: filePath,
+      status: "unknown",
+      catalog: null,
+      code: error instanceof SkillHubError ? error.code : "E_PATH",
+      issue: String(error),
+    };
+  }
+}
 
 export async function runSourceReport(options: {
   name: string;
@@ -30,17 +86,18 @@ export async function runSourceReport(options: {
   const catalogPath = options.catalogPath
     ? resolveAbsolutePath(options.catalogPath)
     : layout.catalog;
+  const targetInfo = await inspectCatalogFile(catalogPath);
+  const defaultInfo =
+    path.resolve(catalogPath) === path.resolve(layout.catalog)
+      ? targetInfo
+      : await inspectCatalogFile(layout.catalog);
+  const defaultCatalogIssue = defaultInfo.issue;
   let entry: CatalogSkillEntry | undefined;
-  let catalogStatus: "present" | "not_listed" | "missing" | "unknown" = "unknown";
-  let catalogIssue: string | null = null;
-  try {
-    await lstat(catalogPath);
-    const catalog = await readCatalog(catalogPath);
-    entry = Object.values(catalog.skills).find((item) => item.name === name);
+  let catalogStatus: "present" | "not_listed" | "missing" | "unknown" = targetInfo.status;
+  const catalogIssue = targetInfo.issue;
+  if (targetInfo.status === "present" && targetInfo.catalog) {
+    entry = Object.values(targetInfo.catalog.skills).find((item) => item.name === name);
     catalogStatus = entry ? "present" : "not_listed";
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") catalogStatus = "missing";
-    else catalogIssue = String(error);
   }
 
   // Exercise runtime's real read guards without writing usage or returning any Skill text.
@@ -59,11 +116,22 @@ export async function runSourceReport(options: {
           issue: "catalog 缺失；未执行全库扫描回退，runtime 路径和可读性未知",
         };
       }
+      if (catalogStatus === "unknown" || !targetInfo.catalog) {
+        return {
+          readable: false,
+          path: null,
+          actual: null,
+          hash: null,
+          code: targetInfo.code ?? "E_PARSE",
+          issue: catalogIssue,
+        };
+      }
       try {
         const read = await skillRead({
           name,
           configPath: options.configPath,
           catalogPath,
+          catalog: targetInfo.catalog,
           maxChars: 1,
         });
         return {
@@ -127,6 +195,8 @@ export async function runSourceReport(options: {
     nextSteps.push("保留并核对 canonical 本地修改，不能直接更新覆盖。");
   if (managed.localStatus === "blocked" || managed.localStatus === "missing")
     nextSteps.push("核对 canonical 路径及备份，再处理更新。");
+  if (defaultCatalogIssue)
+    nextSteps.push("默认 catalog 无效，会阻止 CLI update 预览；先核对或重建默认 catalog。");
   if (managed.sourceAvailability === "missing")
     nextSteps.push(
       `恢复锁定的本地路径；若已移动，可预览 migrate-source ${name} --source <同内容的新路径>。`,
@@ -135,7 +205,7 @@ export async function runSourceReport(options: {
     nextSteps.push(`Git 上游未联网检查；需要时显式运行 check-updates ${name}。`);
   else if (managed.source && managed.upstreamStatus === "unknown")
     nextSteps.push("核对锁定的本地来源能否安全读取、名称是否仍匹配。");
-  else if (managed.updateAvailable === true && !managed.applyBlocked)
+  else if (managed.updateAvailable === true && !managed.applyBlocked && !defaultCatalogIssue)
     nextSteps.push(`可运行 update ${name} 预览文件差异。`);
   if (!nextSteps.length) nextSteps.push("已检查的路径无需处理。");
 
@@ -149,6 +219,9 @@ export async function runSourceReport(options: {
       source: entry?.source ?? null,
       provenance: entry?.provenance ?? null,
       issue: catalogIssue,
+      defaultPath: layout.catalog,
+      defaultStatus: defaultInfo.status === "unknown" ? "invalid" : defaultInfo.status,
+      defaultIssue: defaultCatalogIssue,
     },
     runtime,
     copies,
@@ -161,6 +234,9 @@ export async function runSourceReport(options: {
     printLines([
       `source-report ${name}（只读，不联网）`,
       `  catalog: ${catalogStatus}  ${entry?.path ?? catalogPath}${catalogIssue ? "  " + catalogIssue : ""}`,
+      ...(defaultCatalogIssue && path.resolve(catalogPath) !== path.resolve(layout.catalog)
+        ? [`  默认 catalog: invalid  ${layout.catalog}  ${defaultCatalogIssue}`]
+        : []),
       `  来源记录: ${entry?.provenance?.sourceRef ?? entry?.source ?? "unknown"}`,
       `  runtime: ${runtime.readable === null ? "unknown" : runtime.readable ? "readable" : "unreadable"}  ${runtime.actual ?? runtime.path ?? "unknown"}${runtime.issue ? "  " + runtime.issue : ""}`,
       `  同名副本冲突=${copies.conflict ?? "unknown"}${copies.conflictBasis === "SKILL.md" ? "（SKILL.md 文件内容不同）" : copies.conflictBasis === "tree" ? "（完整目录树不同）" : ""}`,
@@ -184,6 +260,7 @@ export async function runSourceReport(options: {
     ]);
   if (
     catalogIssue ||
+    defaultCatalogIssue ||
     managed.issues.length ||
     copies.items.some((i) => i.status === "blocked" || i.status === "broken_link")
   )

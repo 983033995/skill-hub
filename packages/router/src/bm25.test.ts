@@ -79,6 +79,17 @@ describe("Bm25Router", () => {
     const reloaded = createBm25Router();
     reloaded.loadArtifact(cleanArtifact);
     expect(await reloaded.query({ text: "核验页面" })).toEqual([]);
+
+    // A mid-build failure after processing private terms must leave the prior clean index intact.
+    localKeywords.set("browser-tool", terms);
+    await expect(
+      personal.build([docs[0]!, { ...docs[1]!, description: undefined as unknown as string }]),
+    ).rejects.toThrow();
+    const afterFailedBuild = personal.toArtifact();
+    expect(afterFailedBuild.df).not.toHaveProperty("核验");
+    const reloadedAfterFailure = createBm25Router();
+    reloadedAfterFailure.loadArtifact(afterFailedBuild);
+    expect(await reloadedAfterFailure.query({ text: "核验页面" })).toEqual([]);
   });
   it("round-trips a persistent artifact", async () => {
     const built = createBm25Router();

@@ -450,6 +450,169 @@ require("node:module").syncBuiltinESMExports();`,
         nextSteps: expect.arrayContaining([expect.stringContaining("update demo")]),
       },
     });
+
+    // 4. Replacing the lock mid-flight cannot mix old target state with a new empty lock.
+    const swapHook = path.join(root, "swap-lock.cjs");
+    await writeFile(
+      swapHook,
+      `const fs = require("node:fs");
+const path = require("node:path");
+const target = ${JSON.stringify(lockPath)};
+let opens = 0;
+const origOpen = fs.promises.open;
+fs.promises.open = async function (p, ...args) {
+  const handle = await origOpen.call(this, p, ...args);
+  if (path.resolve(String(p)) === target) {
+    opens += 1;
+    const origClose = handle.close.bind(handle);
+    handle.close = async () => {
+      await origClose();
+      if (opens === 1) {
+        fs.writeFileSync(target, JSON.stringify({ version: 1, skills: {} }));
+      }
+    };
+  }
+  return handle;
+};
+require("node:module").syncBuiltinESMExports();`,
+    );
+    expect(await cli(["demo"], true, ["--require", swapHook])).toMatchObject({
+      code: 0,
+      data: {
+        managed: {
+          lockStatus: "present",
+          lockValid: true,
+          localStatus: "clean",
+          upstreamStatus: "changed",
+          applyBlocked: false,
+        },
+      },
+    });
+    expect(await cli(["demo"])).toMatchObject({
+      code: 0,
+      data: {
+        managed: {
+          lockStatus: "unmanaged",
+          lockValid: true,
+          source: null,
+          localStatus: "unmanaged",
+          applyBlocked: true,
+        },
+      },
+    });
+  });
+
+  it("checks default catalog before suggesting update even when --catalog is valid", async () => {
+    await writeFile(path.join(upstream, "attachment"), "v2");
+    const defaultCatalogPath = path.join(home, "catalog.json");
+    const altCatalogPath = path.join(root, "alt-catalog.json");
+    const validCatalog = await readFile(defaultCatalogPath, "utf8");
+    await writeFile(altCatalogPath, validCatalog);
+
+    await writeFile(defaultCatalogPath, "{broken");
+    const brokenDefault = await cli(["demo"]);
+    expect(brokenDefault).toMatchObject({
+      code: 3,
+      data: {
+        catalog: { status: "unknown", defaultStatus: "invalid" },
+        runtime: { readable: false },
+        managed: { localStatus: "clean", upstreamStatus: "changed", applyBlocked: false },
+        nextSteps: expect.arrayContaining([expect.stringContaining("默认 catalog")]),
+      },
+    });
+    expect(brokenDefault.data.nextSteps.join("\n")).not.toContain("update demo");
+
+    const customCatalog = await cli(["demo", "--catalog", altCatalogPath]);
+    expect(customCatalog).toMatchObject({
+      code: 3,
+      data: {
+        catalog: { status: "present", defaultStatus: "invalid" },
+        runtime: { readable: true },
+        managed: { localStatus: "clean", upstreamStatus: "changed", applyBlocked: false },
+        nextSteps: expect.arrayContaining([expect.stringContaining("默认 catalog")]),
+      },
+    });
+    expect(customCatalog.data.nextSteps.join("\n")).not.toContain("update demo");
+
+    await writeFile(defaultCatalogPath, validCatalog);
+    expect(await cli(["demo"])).toMatchObject({
+      code: 0,
+      data: {
+        catalog: { status: "present", defaultStatus: "present", defaultIssue: null },
+        managed: { localStatus: "clean", upstreamStatus: "changed", applyBlocked: false },
+        nextSteps: expect.arrayContaining([expect.stringContaining("update demo")]),
+      },
+    });
+  });
+
+  it("rejects non-regular catalog files without blocking on read", async () => {
+    const defaultCatalogPath = path.join(home, "catalog.json");
+    const target = path.join(root, "real-catalog.json");
+    await writeFile(target, await readFile(defaultCatalogPath, "utf8"));
+    await rm(defaultCatalogPath);
+    await symlink(target, defaultCatalogPath);
+    expect(await cli(["demo"])).toMatchObject({
+      code: 3,
+      data: {
+        catalog: { status: "unknown", defaultStatus: "invalid" },
+        runtime: { readable: false },
+      },
+    });
+
+    await rm(defaultCatalogPath);
+    await exec("mkfifo", [defaultCatalogPath]);
+    expect(await cli(["demo"])).toMatchObject({
+      code: 3,
+      data: {
+        catalog: { status: "unknown", defaultStatus: "invalid" },
+        runtime: { readable: false },
+      },
+    });
+  });
+
+  it("reuses the inspected catalog snapshot without scanning canonical when catalog disappears", async () => {
+    const defaultCatalogPath = path.join(home, "catalog.json");
+    const canonicalRoot = path.join(home, "skills");
+    await mkdir(path.join(canonicalRoot, "unrelated"), { recursive: true });
+    const hook = path.join(root, "catalog-disappears.cjs");
+    await writeFile(
+      hook,
+      `const fs = require("node:fs");
+const path = require("node:path");
+const catalogTarget = ${JSON.stringify(defaultCatalogPath)};
+const canonicalRoot = fs.realpathSync(${JSON.stringify(canonicalRoot)});
+const origOpen = fs.promises.open;
+fs.promises.open = async function (p, ...args) {
+  const handle = await origOpen.call(this, p, ...args);
+  if (path.resolve(String(p)) === catalogTarget) {
+    const origClose = handle.close.bind(handle);
+    handle.close = async () => {
+      await origClose();
+      if (fs.existsSync(catalogTarget)) fs.unlinkSync(catalogTarget);
+    };
+  }
+  return handle;
+};
+const origReaddir = fs.promises.readdir;
+fs.promises.readdir = async function (dir, ...args) {
+  if (fs.existsSync(dir) && fs.realpathSync(dir) === canonicalRoot) {
+    fs.writeFileSync(${JSON.stringify(path.join(root, "unexpected-canonical-scan"))}, dir);
+    throw new Error("unexpected canonical scan");
+  }
+  return origReaddir.call(this, dir, ...args);
+};
+require("node:module").syncBuiltinESMExports();`,
+    );
+    expect(await cli(["demo"], true, ["--require", hook])).toMatchObject({
+      code: 0,
+      data: {
+        catalog: { status: "present" },
+        runtime: { readable: true },
+      },
+    });
+    await expect(lstat(path.join(root, "unexpected-canonical-scan"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("blocks nested canonical .git metadata while permitting a safe root .git directory", async () => {

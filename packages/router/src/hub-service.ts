@@ -209,7 +209,7 @@ async function searchSkills(options: {
     indexRebuildRecommended,
     indexSource,
     indexReason:
-      (usesLocalKeywords ? "已应用本地 BM25 检索词，仅在内存构建；" : "") +
+      (routed.localKeywordsApplied ? "已应用本地 BM25 检索词，仅在内存构建；" : "") +
       (inspection?.reason ??
         (engine === "bm25" ? "未检查持久化索引" : `engine=${engine} 不使用 bm25 artifact`)),
     query: options.query,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SkillMeta } from "@skill-hub/core";
-import { createBm25Router } from "./bm25.js";
+import { Bm25Router, createBm25Router } from "./bm25.js";
 
 const skills: SkillMeta[] = [
   {
@@ -45,6 +45,52 @@ describe("Bm25Router", () => {
     expect(hits[0]!.name).toBe("frontend-design");
   });
 
+  it("does not penalize an original-language query when private terms are unrelated", async () => {
+    const terms = [
+      "核验页面",
+      ...Array.from({ length: 80 }, (_, i) => "标签" + String.fromCodePoint(0x4e00 + i)),
+    ];
+    const base = createBm25Router();
+    const localKeywords = new Map([["browser-tool", terms]]);
+    const personal = new Bm25Router({ localKeywords });
+    const docs = [
+      { ...skills[0]!, name: "browser-tool", description: "browse pages" },
+      { ...skills[1]!, name: "notes", description: "browser notes" },
+      ...Array.from({ length: 12 }, (_, i) => ({ ...skills[2]!, name: "sample-" + i })),
+    ];
+    for (const router of [base, personal]) await router.build(docs);
+    expect(await personal.query({ text: "browser" })).toEqual(
+      await base.query({ text: "browser" }),
+    );
+    expect((await personal.query({ text: "核验页面" }))[0]?.name).toBe("browser-tool");
+    expect(() => personal.toArtifact()).toThrow();
+
+    // Mutating or clearing the caller's map must not unlock export of an index containing private terms.
+    localKeywords.delete("browser-tool");
+    expect(() => personal.toArtifact()).toThrow();
+    localKeywords.clear();
+    expect(() => personal.toArtifact()).toThrow();
+    expect((await personal.query({ text: "核验页面" }))[0]?.reasons).toContain("keyword_hit:核验");
+
+    // Rebuilding without private terms produces a clean public index and restores exportability.
+    await personal.build(docs);
+    const cleanArtifact = personal.toArtifact();
+    expect(cleanArtifact.df).not.toHaveProperty("核验");
+    const reloaded = createBm25Router();
+    reloaded.loadArtifact(cleanArtifact);
+    expect(await reloaded.query({ text: "核验页面" })).toEqual([]);
+
+    // A mid-build failure after processing private terms must leave the prior clean index intact.
+    localKeywords.set("browser-tool", terms);
+    await expect(
+      personal.build([docs[0]!, { ...docs[1]!, description: undefined as unknown as string }]),
+    ).rejects.toThrow();
+    const afterFailedBuild = personal.toArtifact();
+    expect(afterFailedBuild.df).not.toHaveProperty("核验");
+    const reloadedAfterFailure = createBm25Router();
+    reloadedAfterFailure.loadArtifact(afterFailedBuild);
+    expect(await reloadedAfterFailure.query({ text: "核验页面" })).toEqual([]);
+  });
   it("round-trips a persistent artifact", async () => {
     const built = createBm25Router();
     await built.build(skills);

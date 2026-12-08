@@ -30,6 +30,7 @@ import { runVerify } from "./commands/verify.js";
 import { runRestore } from "./commands/restore.js";
 import { runExplain, runHistory, runPath } from "./commands/inspect.js";
 import { runTakeover } from "./commands/takeover.js";
+import { runSourceReport } from "./commands/source-report.js";
 import { runManage } from "./commands/manage.js";
 import { runBrowse, runFiles, runRead } from "./commands/runtime.js";
 import { runAudit } from "./commands/audit.js";
@@ -103,6 +104,24 @@ async function dispatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
 
     case "doctor":
       return runDoctor({ json, configPath: config });
+
+    case "source-report":
+      if (
+        positionals.length !== 1 ||
+        Object.keys(flags).some((k) => k !== "catalog") ||
+        (flags.catalog !== undefined && !flagString(flags, "catalog"))
+      ) {
+        throw new SkillHubError({
+          code: "E_CONFIG",
+          message: "用法: source-report <name> [--catalog <path>] [--json]",
+        });
+      }
+      return runSourceReport({
+        name: positionals[0]!,
+        json,
+        configPath: config,
+        catalogPath: flagString(flags, "catalog"),
+      });
 
     case "takeover":
       return runTakeover({
@@ -440,6 +459,7 @@ function printHelp(): void {
     "  audit [name] [--fail-on high|critical|warning|info]  静态安全审计（只读，不执行 Skill）",
     "  manifest [--out <path>] [--dry-run | --apply --yes]  导出轻量 available_skills 清单",
     "  explain <name>         解释来源、冲突、overlay、投影与历史",
+    "  source-report <name> [--catalog path]  单技能本地来源、可读性、副本与更新保护报告（只读，不联网）",
     "  path <name>            查看 canonical/source/Agent 投影路径",
     "  history [name]         查看本地 Skill 生命周期事件",
     "  backup [--out dir] [--dry-run] [--notes ...]",

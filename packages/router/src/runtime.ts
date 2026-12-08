@@ -9,8 +9,8 @@
 import { lstat, readdir, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { constants } from "node:fs";
-import type { SkillMeta } from "@skill-hub/core";
-import { sha256Content } from "@skill-hub/core";
+import type { Catalog, SkillMeta } from "@skill-hub/core";
+import { catalogToSkillMetas, sha256Content } from "@skill-hub/core";
 import { SkillHubError, isPathInside } from "@skill-hub/shared";
 import { loadHubSkills } from "./hub-service.js";
 import { loadTaxonomy, tagSkill, type SkillTag } from "./taxonomy.js";
@@ -160,13 +160,21 @@ export async function skillFiles(options: {
   };
 }
 
-export function skillRead(
-  options: Parameters<typeof readSkillContent>[0],
+export async function skillRead(
+  options: Parameters<typeof readSkillContentCore>[0],
 ): Promise<SkillReadResult> {
-  return observeRead(options.name, () => readSkillContent(options));
+  return observeRead(options.name, async () => (await readSkillContentCore(options)).result);
 }
 
-async function readSkillContent(
+/** Internal diagnostic path: returns the exact resolved file path read with the digest, without logging usage. */
+export async function inspectSkillRead(
+  options: Parameters<typeof readSkillContentCore>[0],
+): Promise<SkillReadResult & { actualPath: string }> {
+  const { result, actualPath } = await readSkillContentCore(options);
+  return { ...result, actualPath };
+}
+
+async function readSkillContentCore(
   options: {
     name: string;
     file?: string;
@@ -174,9 +182,10 @@ async function readSkillContent(
     maxChars?: number;
     catalogPath?: string;
     configPath?: string;
+    catalog?: Catalog;
   },
   readLimit = MAX_READ_MAX_CHARS,
-): Promise<SkillReadResult> {
+): Promise<{ result: SkillReadResult; actualPath: string }> {
   const offset = boundedInteger(options.offset, "offset", 0, MAX_OFFSET);
   const maxChars = boundedInteger(
     options.maxChars,
@@ -185,10 +194,15 @@ async function readSkillContent(
     readLimit,
     1,
   );
-  const skill = await loadRuntimeSkill(options.name, options.catalogPath, options.configPath);
+  const skill = await loadRuntimeSkill(
+    options.name,
+    options.catalogPath,
+    options.configPath,
+    options.catalog,
+  );
   const file = normalizeRelativePath(options.file ?? "SKILL.md", "file", false);
   const target = await resolveInsideSkill(skill, file, "文件");
-  if (!(await stat(target.realPath)).isFile()) {
+  if (!target.isFile) {
     throw runtimePathError("只能读取普通文件", { file });
   }
 
@@ -199,20 +213,48 @@ async function readSkillContent(
   );
   let bytes: Buffer;
   try {
-    const info = await handle.stat();
+    const info = await handle.stat({ bigint: true });
     if (!info.isFile()) throw runtimePathError("只能读取普通文件", { file });
-    if (info.size > MAX_FILE_BYTES) throw runtimePathError("文件超过 10 MiB 读取上限", { file });
+    if (info.dev !== target.dev || info.ino !== target.ino) {
+      throw runtimePathError("读取期间文件或路径发生变化，请重试", { file });
+    }
+    let currentRealPath: string;
+    let currentStat;
+    try {
+      currentRealPath = await realpath(target.realPath);
+      currentStat = await lstat(currentRealPath, { bigint: true });
+    } catch (err) {
+      throw runtimePathError("读取期间文件或路径发生变化，请重试", { file }, err);
+    }
+    if (
+      currentRealPath !== target.realPath ||
+      !isPathInside(currentRealPath, skill.rootRealPath) ||
+      !currentStat.isFile() ||
+      currentStat.dev !== info.dev ||
+      currentStat.ino !== info.ino
+    ) {
+      throw runtimePathError("读取期间文件或路径发生变化，请重试", { file });
+    }
+    if (info.size > BigInt(MAX_FILE_BYTES)) {
+      throw runtimePathError("文件超过 10 MiB 读取上限", { file });
+    }
     // Bound memory even if a file grows after stat.
-    const buffer = Buffer.alloc(info.size + 1);
+    const buffer = Buffer.alloc(Number(info.size) + 1);
     let length = 0;
     while (length < buffer.length) {
       const read = await handle.read(buffer, length, buffer.length - length, null);
       if (!read.bytesRead) break;
       length += read.bytesRead;
     }
-    const after = await handle.stat();
-    if (length !== info.size || after.size !== info.size || after.mtimeMs !== info.mtimeMs)
+    const after = await handle.stat({ bigint: true });
+    if (
+      BigInt(length) !== info.size ||
+      after.size !== info.size ||
+      after.mtimeNs !== info.mtimeNs ||
+      after.ctimeNs !== info.ctimeNs
+    ) {
       throw runtimePathError("读取期间文件发生变化，请重试", { file });
+    }
     bytes = buffer.subarray(0, length);
   } finally {
     await handle.close();
@@ -223,25 +265,29 @@ async function readSkillContent(
   const page = body.slice(offset, offset + maxChars);
   const nextOffset = offset + page.length < body.length ? offset + page.length : null;
   return {
-    name: skill.meta.name,
-    path: skill.meta.path,
-    file,
-    body: page,
-    offset,
-    nextOffset,
-    totalChars: body.length,
-    truncated: nextOffset !== null,
-    hash: sha256Content(bytes),
+    result: {
+      name: skill.meta.name,
+      path: skill.meta.path,
+      file,
+      body: page,
+      offset,
+      nextOffset,
+      totalChars: body.length,
+      truncated: nextOffset !== null,
+      hash: sha256Content(bytes),
+    },
+    actualPath: target.realPath,
   };
 }
 
 /** Internal inspection path: same file guards, one bounded full read, no usage event. */
-export function inspectSkillText(options: {
+export async function inspectSkillText(options: {
   name: string;
   catalogPath?: string;
   configPath?: string;
 }) {
-  return readSkillContent({ ...options, maxChars: MAX_FILE_BYTES }, MAX_FILE_BYTES);
+  return (await readSkillContentCore({ ...options, maxChars: MAX_FILE_BYTES }, MAX_FILE_BYTES))
+    .result;
 }
 
 interface RuntimeSkill {
@@ -254,10 +300,13 @@ async function loadRuntimeSkill(
   nameInput: string,
   catalogPath?: string,
   configPath?: string,
+  catalog?: Catalog,
 ): Promise<RuntimeSkill> {
   const name = nameInput.trim();
   if (!name) throw new SkillHubError({ code: "E_CONFIG", message: "需要 skill name" });
-  const { skills } = await loadHubSkills({ catalogPath, configPath });
+  const skills = catalog
+    ? catalogToSkillMetas(catalog)
+    : (await loadHubSkills({ catalogPath, configPath })).skills;
   const meta = skills.find((skill) => skill.name === name);
   if (!meta) {
     throw new SkillHubError({
@@ -282,7 +331,13 @@ async function resolveInsideSkill(
   skill: RuntimeSkill,
   relativePath: string,
   label: "文件" | "目录",
-): Promise<{ realPath: string }> {
+): Promise<{
+  realPath: string;
+  dev: bigint;
+  ino: bigint;
+  isFile: boolean;
+  isDirectory: boolean;
+}> {
   const candidate = path.resolve(skill.rootPath, relativePath);
   let linkStat;
   try {
@@ -312,9 +367,16 @@ async function resolveInsideSkill(
         root: skill.meta.path,
       });
     }
+    const resolvedStat = await lstat(resolved, { bigint: true });
     // lstat 用于明确触发并验证符号链接；stat 随后只接受普通文件或目录。
     void linkStat;
-    return { realPath: resolved };
+    return {
+      realPath: resolved,
+      dev: resolvedStat.dev,
+      ino: resolvedStat.ino,
+      isFile: resolvedStat.isFile(),
+      isDirectory: resolvedStat.isDirectory(),
+    };
   } catch (err) {
     if (err instanceof SkillHubError) throw err;
     throw runtimePathError(`${label}链接无效或存在环路`, { path: relativePath }, err);

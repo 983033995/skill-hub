@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, writeFile, unlink, utimes, rename, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildCatalog, catalogHash, parseSkillMd, writeCatalog } from "@skill-hub/core";
 import type { SkillMeta } from "@skill-hub/core";
 import { createBm25Router } from "./bm25.js";
@@ -59,6 +59,60 @@ describe("persistent index freshness", () => {
     });
     expect(routed.indexSource).toBe("persistent");
     expect(routed.indexFresh).toBe(true);
+    const file = path.join(dir, "terms.json");
+    await writeFile(file, JSON.stringify({ "pdf-merge": ["拼接文稿"] }));
+    const query = { query: "拼接文稿", catalogPath, indexDir: dir, engine: "bm25" };
+    vi.stubEnv("SKILL_HUB_BM25_KEYWORDS", file);
+    try {
+      const enhanced = await skillSearch(query);
+      expect(enhanced.indexSource).toBe("memory");
+      expect(enhanced.indexFresh).toBe(true);
+      expect(enhanced.results[0]?.name).toBe("pdf-merge");
+      expect(enhanced.results[0]?.keywords ?? []).not.toContain("拼接文稿");
+      const ambiguous = await skillSearch({ ...query, query: "稿" });
+      expect(ambiguous.indexSource).toBe("persistent");
+      expect(ambiguous.results).toEqual([]);
+      const emptyScope = await skillSearch({ ...query, scope: "project" });
+      expect(emptyScope.candidateCount).toBe(0);
+      expect(emptyScope.indexReason).not.toContain("已应用本地 BM25 检索词");
+      await writeFile(file, "{");
+      await expect(skillSearch(query)).rejects.toMatchObject({ code: "E_CONFIG" });
+      const linked = path.join(dir, "linked-terms.json");
+      await symlink(file, linked);
+      for (const invalid of [linked, "relative.json"]) {
+        vi.stubEnv("SKILL_HUB_BM25_KEYWORDS", invalid);
+        await expect(skillSearch(query)).rejects.toMatchObject({ code: "E_CONFIG" });
+      }
+      // Even a broken private file must not affect a different engine.
+      expect((await skillSearch({ ...query, engine: "hybrid" })).results).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const plain = await skillSearch(query);
+    expect(plain.indexSource).toBe("persistent");
+    expect(plain.results).toEqual([]);
+
+    // Redundant-only local keywords (already declared in SKILL.md keywords) do not report local keyword application.
+    await writeFile(
+      path.join(dir, "SKILL.md"),
+      "---\nname: browser-demo\ndescription: browse web\nkeywords:\n  - browser\n---\nBody\n",
+    );
+    const declaredSkill = await parseSkillMd(path.join(dir, "SKILL.md"));
+    await writeCatalog(catalogPath, buildCatalog([declaredSkill]));
+    await writeFile(file, JSON.stringify({ "browser-demo": ["browser"] }));
+    vi.stubEnv("SKILL_HUB_BM25_KEYWORDS", file);
+    try {
+      const redundant = await skillSearch({
+        query: "browser",
+        catalogPath,
+        indexDir: dir,
+        engine: "bm25",
+      });
+      expect(redundant.localKeywordsApplied).toBe(false);
+      expect(redundant.indexReason).not.toContain("已应用本地 BM25 检索词");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("marks a changed catalog stale with rebuild guidance", async () => {

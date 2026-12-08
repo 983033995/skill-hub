@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add opt-in local BM25 keywords for task descriptions in another language, without editing installed Skills or rebuilding their catalog.
+- Add the offline `source-report <name>` CLI to compare runtime readability, copies and managed-source status.
+
 ## 0.2.2 (2026-10-29)
 
 - Add an npm-distributed `skill-hub-opencode` launcher that uses the installed MCP/profile files and forwards explicit Hub/config/mode/usage settings. Keep HTTP MCP excluded.

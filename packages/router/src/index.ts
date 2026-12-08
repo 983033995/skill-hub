@@ -38,7 +38,7 @@ export type {
   RouteWithProfileResult,
   RouterBundle,
 } from "./factory.js";
-export { skillFiles, skillList, skillRead } from "./runtime.js";
+export { inspectSkillRead, skillFiles, skillList, skillRead } from "./runtime.js";
 export type {
   SkillFilesResult,
   SkillListItem,

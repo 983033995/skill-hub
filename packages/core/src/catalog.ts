@@ -97,6 +97,23 @@ export function upsertSkills(
   return { catalog: next, skipped, updated };
 }
 
+export function parseCatalogJson(raw: string, filePath: string): Catalog {
+  const abs = resolveAbsolutePath(filePath);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch (err) {
+    throw new SkillHubError({
+      code: "E_PARSE",
+      message: `catalog JSON 无效: ${abs}`,
+      details: { path: abs },
+      cause: err,
+    });
+  }
+
+  return validateCatalog(parsed, abs);
+}
+
 export async function readCatalog(filePath: string): Promise<Catalog> {
   const abs = resolveAbsolutePath(filePath);
   let raw: string;
@@ -111,19 +128,7 @@ export async function readCatalog(filePath: string): Promise<Catalog> {
     });
   }
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw) as unknown;
-  } catch (err) {
-    throw new SkillHubError({
-      code: "E_PARSE",
-      message: `catalog JSON 无效: ${abs}`,
-      details: { path: abs },
-      cause: err,
-    });
-  }
-
-  return validateCatalog(parsed, abs);
+  return parseCatalogJson(raw, abs);
 }
 
 export async function writeCatalog(filePath: string, catalog: Catalog): Promise<void> {
@@ -235,12 +240,69 @@ function validateCatalog(value: unknown, source: string): Catalog {
       details: { path: source },
     });
   }
-  if (!obj.skills || typeof obj.skills !== "object") {
+  if (!obj.skills || typeof obj.skills !== "object" || Array.isArray(obj.skills)) {
     throw new SkillHubError({
       code: "E_PARSE",
       message: "catalog.skills 必须是对象",
       details: { path: source },
     });
+  }
+  const validScopes = new Set(["user", "workspace", "project"]);
+  const validSourceTypes = new Set(["local", "git", "registry", "generated"]);
+  const validStatuses = new Set(["active", "draft", "deprecated"]);
+  const seenNames = new Set<string>();
+  for (const [key, rawEntry] of Object.entries(obj.skills as Record<string, unknown>)) {
+    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+      throw new SkillHubError({
+        code: "E_PARSE",
+        message: `catalog.skills 条目无效: ${key}`,
+        details: { path: source, key },
+      });
+    }
+    const entry = rawEntry as Record<string, unknown>;
+    const provenance =
+      entry.provenance !== undefined &&
+      entry.provenance !== null &&
+      typeof entry.provenance === "object" &&
+      !Array.isArray(entry.provenance)
+        ? (entry.provenance as Record<string, unknown>)
+        : null;
+    const provenanceInvalid =
+      entry.provenance !== undefined &&
+      (!provenance ||
+        (provenance.scope !== undefined &&
+          (typeof provenance.scope !== "string" || !validScopes.has(provenance.scope))) ||
+        (provenance.sourceType !== undefined &&
+          (typeof provenance.sourceType !== "string" ||
+            !validSourceTypes.has(provenance.sourceType))) ||
+        (provenance.status !== undefined &&
+          (typeof provenance.status !== "string" || !validStatuses.has(provenance.status))) ||
+        (provenance.sourceRef !== undefined && typeof provenance.sourceRef !== "string") ||
+        (provenance.revision !== undefined && typeof provenance.revision !== "string") ||
+        (provenance.overlayOf !== undefined && typeof provenance.overlayOf !== "string"));
+    if (
+      typeof entry.name !== "string" ||
+      !entry.name.trim() ||
+      entry.name !== key ||
+      seenNames.has(entry.name) ||
+      typeof entry.description !== "string" ||
+      typeof entry.path !== "string" ||
+      !entry.path.trim() ||
+      typeof entry.hash !== "string" ||
+      (entry.mtimeMs !== undefined &&
+        (typeof entry.mtimeMs !== "number" || !Number.isFinite(entry.mtimeMs))) ||
+      (entry.keywords !== undefined &&
+        (!Array.isArray(entry.keywords) || entry.keywords.some((k) => typeof k !== "string"))) ||
+      (entry.source !== undefined && typeof entry.source !== "string") ||
+      provenanceInvalid
+    ) {
+      throw new SkillHubError({
+        code: "E_PARSE",
+        message: `catalog.skills 条目无效: ${key}`,
+        details: { path: source, key },
+      });
+    }
+    seenNames.add(entry.name);
   }
 
   return {

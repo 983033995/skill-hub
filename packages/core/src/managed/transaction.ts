@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, realpath, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { SkillHubError } from "@skill-hub/shared";
 import { hashSkillTree } from "../tree.js";
+import { assertManagedAudit, recheckAuditedTree, type ManagedAuditGate } from "./audit-gate.js";
 import { backupExistingSkills } from "./backup.js";
 import {
   copySkillTree,
@@ -90,7 +91,9 @@ async function stageChanges(
       const stagedPath = safeChild(stagingRoot, entry.source.name, "managed staged skill");
       await copySkillTree(entry.source.skillPath, stagedPath);
       const stagedHash = await hashSkillTree(stagedPath);
+      cleanupTrees.set(stagedPath, stagedHash);
       if (stagedHash !== entry.source.lock.treeHash) {
+        if (entry.audit) await recheckAuditedTree(stagedPath, entry.audit);
         throw new SkillHubError({
           code: "E_SYNC",
           message: "staging 后的 Skill tree hash 不一致",
@@ -102,7 +105,6 @@ async function stageChanges(
         });
       }
       staged.set(entry.source.name, stagedPath);
-      cleanupTrees.set(stagedPath, stagedHash);
     }
     return { transactionRoot, staged, cleanupTrees };
   } catch (error) {
@@ -253,13 +255,16 @@ export async function applyPlan(
   currentLock: ManagedLockFile,
   canonicalRoot: string,
   stateRoot: string,
-  dryRun: boolean,
+  gate?: ManagedAuditGate,
 ): Promise<ManageSkillsResult> {
   const nextLock: ManagedLockFile = { version: 1, skills: { ...currentLock.skills } };
   for (const entry of plan) nextLock.skills[entry.source.name] = entry.source.lock;
   const lockPath = safeChild(stateRoot, MANAGED_LOCK_FILENAME, "managed lock");
-  if (dryRun) {
-    return resultFromPlan(action, true, canonicalRoot, lockPath, plan);
+  if (action === "install" || action === "adopt" || action === "update") {
+    if (!gate || plan.some((item) => !item.audit)) {
+      throw new SkillHubError({ code: "E_INTERNAL", message: "managed 写入缺少审计预检" });
+    }
+    assertManagedAudit(plan.map((item) => item.audit!));
   }
 
   const { transactionRoot, staged, cleanupTrees } = await stageChanges(canonicalRoot, plan);
@@ -273,6 +278,11 @@ export async function applyPlan(
     backupPaths: new Map(),
   };
   try {
+    if (gate) {
+      for (const entry of plan) {
+        await gate.verify(staged.get(entry.source.name) ?? entry.destination, entry.audit!);
+      }
+    }
     await recheckPlanBeforeReplace(canonicalRoot, plan);
     if (action === "update" || action === "migrate-source" || action === "rollback")
       await recheckManagedLock(stateRoot, currentLock);
@@ -294,6 +304,7 @@ export async function applyPlan(
         });
       }
       if (entry.operation === "install") {
+        if (entry.audit) await recheckAuditedTree(stagedPath, entry.audit);
         const change: AppliedChange = { entry, stagedPath, published: false };
         applied.push(change);
         await rename(stagedPath, entry.destination);
@@ -315,6 +326,7 @@ export async function applyPlan(
         });
       }
       await moveRootGitMetadata(previousPath, stagedPath);
+      if (entry.audit) await recheckAuditedTree(stagedPath, entry.audit);
       await rename(stagedPath, entry.destination);
       change.published = true;
     }
@@ -328,6 +340,10 @@ export async function applyPlan(
     }
     if (action === "update" || action === "migrate-source" || action === "rollback")
       await recheckManagedLock(stateRoot, currentLock);
+    for (const entry of plan) {
+      if (entry.audit && !staged.has(entry.source.name))
+        await recheckAuditedTree(entry.destination, entry.audit);
+    }
     await writeManagedLock(stateRoot, nextLock);
     committed = true;
     result = await resultFromPlan(

@@ -28,7 +28,7 @@ export async function runAudit(options: {
     printJson(payload);
   } else {
     printLines([
-      `audit ${options.name ?? "(all skills)"}  passed=${report.summary.passed} failed=${report.summary.failed}`,
+      `audit ${options.name ?? "(all skills)"}  passed=${report.summary.passed} failed=${report.summary.failed} incomplete=${report.summary.incomplete}`,
       `  findings critical=${report.summary.critical} high=${report.summary.high} warning=${report.summary.warning} info=${report.summary.info}`,
       ...report.skills.flatMap((skill) => [
         `  ${skill.passed ? "PASS" : "FAIL"} ${skill.name} files=${skill.summary.filesScanned}`,

@@ -36,12 +36,13 @@ export async function runUsage(options: {
       `Hub使用观测 complete=${report.complete} exists=${report.exists} recordingEnabled=${report.recordingEnabled}`,
       `日志: ${report.file}；最早可见记录: ${report.recordedSince ?? "未知"}`,
       `search=${report.searchCalls} read=${report.readCalls} errors=${report.errors}`,
+      `采纳观测（首段读取次数）: Top-1=${report.adoption.top1} Top-3=${report.adoption.top3} 匹配=${report.adoption.matchedReads} 未匹配=${report.adoption.directReads}；读取未找到=${report.adoption.notFound}`,
       ...report.skills.map(
         (s) =>
           `${s.name} [${s.origin}] 候选出现=${s.appearances} 正文首段=${s.initialBodyReads} 续读=${s.continuationBodyReads} 附件=${s.attachmentReads} 错误=${s.errors} 返回文本粗估tokens=${s.estimatedReturnedTokens} 最近读取=${s.lastReadAt ?? "未知"}`,
       ),
       ...report.issues.map((i) => `日志第${i.line}行 ${i.code}`),
-      "仅代表Hub服务调用；未记录历史未知，首段次数不等于唯一任务数。Token为启发式估算，模型真实Token和费用未知。",
+      "匹配仅关联同入口进程内近期搜索；未匹配含旧日志。首段次数不代表会话或模型采用。未记录历史未知；Token为启发式估算，模型真实Token和费用未知。",
     ]);
   return report.complete ? 0 : 3;
 }

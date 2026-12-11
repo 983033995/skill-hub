@@ -13,6 +13,7 @@ import type { Catalog, SkillMeta } from "@skill-hub/core";
 import { catalogToSkillMetas, sha256Content } from "@skill-hub/core";
 import { SkillHubError, isPathInside } from "@skill-hub/shared";
 import { loadHubSkills } from "./hub-service.js";
+import { suggestSkillNames } from "./suggest.js";
 import { loadTaxonomy, tagSkill, type SkillTag } from "./taxonomy.js";
 import { observeRead } from "./usage.js";
 
@@ -312,7 +313,7 @@ async function loadRuntimeSkill(
     throw new SkillHubError({
       code: "E_NOT_FOUND",
       message: `skill 不存在: ${name}`,
-      details: { name },
+      details: { name, suggestions: suggestSkillNames(name, skills) },
     });
   }
   try {

@@ -36,6 +36,7 @@ import {
 import { routeWithProfile, type RouteWithProfileResult } from "./factory.js";
 import { inspectBm25Index } from "./index-store.js";
 import { skillRead } from "./runtime.js";
+import { suggestSkillNames } from "./suggest.js";
 import { loadLocalKeywords } from "./local-keywords.js";
 import { observeSearch } from "./usage.js";
 import { loadTaxonomy, OTHER_TAG, tagSkill, type SkillTag } from "./taxonomy.js";
@@ -225,6 +226,7 @@ export interface SkillAuditReport {
     skills: number;
     passed: number;
     failed: number;
+    incomplete: number;
     critical: number;
     high: number;
     warning: number;
@@ -236,7 +238,7 @@ export interface SkillAuditReport {
 
 /**
  * 对 Hub 中的 Skill 做只读静态审计：不执行脚本、不联网、不修改 catalog。
- * `failOn` 由 CLI 决定退出码，服务层始终返回完整报告。
+ * `failOn` 由 CLI 决定退出码；服务层逐项报告失败与不完整的扫描。
  */
 export async function skillAudit(
   options: {
@@ -259,10 +261,10 @@ export async function skillAudit(
     throw new SkillHubError({
       code: "E_NOT_FOUND",
       message: `skill 不存在: ${name}`,
-      details: { name },
+      details: { name, suggestions: suggestSkillNames(name, skills) },
     });
   }
-  const audited = await Promise.all(
+  const settled = await Promise.allSettled(
     selected.map((skill) =>
       auditSkillTree(skill.path, {
         name: skill.name,
@@ -271,11 +273,38 @@ export async function skillAudit(
       }),
     ),
   );
+  const audited = settled.map((result, index): SkillAuditResult => {
+    if (result.status === "fulfilled") return result.value;
+    const error: unknown = result.reason;
+    // Scan limits are shared request parameters, not failures of individual Skills.
+    if (error instanceof SkillHubError && error.code === "E_CONFIG") throw error;
+    const skill = selected[index]!;
+    const inaccessible = error instanceof SkillHubError && error.code === "E_PATH";
+    return {
+      name: skill.name,
+      path: skill.path,
+      scannedAt: new Date().toISOString(),
+      passed: false,
+      complete: false,
+      findings: [
+        {
+          ruleId: "audit-error",
+          severity: "high",
+          message: inaccessible ? "Skill 路径无法访问或已变更，审计未完成" : "无法完成 Skill 扫描",
+          file: ".",
+          line: 1,
+          excerpt: "[内容省略]",
+        },
+      ],
+      summary: { critical: 0, high: 1, warning: 0, info: 0, filesScanned: 0, bytesScanned: 0 },
+    };
+  });
   const summary = audited.reduce<SkillAuditReport["summary"]>(
     (acc, result) => {
       acc.skills += 1;
       if (result.passed) acc.passed += 1;
       else acc.failed += 1;
+      if (!result.complete) acc.incomplete += 1;
       acc.critical += result.summary.critical;
       acc.high += result.summary.high;
       acc.warning += result.summary.warning;
@@ -288,6 +317,7 @@ export async function skillAudit(
       skills: 0,
       passed: 0,
       failed: 0,
+      incomplete: 0,
       critical: 0,
       high: 0,
       warning: 0,
@@ -356,7 +386,7 @@ export async function skillFetch(options: {
     throw new SkillHubError({
       code: "E_NOT_FOUND",
       message: `skill 不存在: ${name}`,
-      details: { name },
+      details: { name, suggestions: suggestSkillNames(name, skills) },
     });
   }
 
@@ -722,7 +752,7 @@ async function loadInsightContext(options: {
     throw new SkillHubError({
       code: "E_NOT_FOUND",
       message: `skill 不存在: ${name}`,
-      details: { name, catalogPath },
+      details: { name, catalogPath, suggestions: suggestSkillNames(name, catalogSkills) },
     });
   }
 

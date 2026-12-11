@@ -256,10 +256,19 @@ function textResult(data: unknown, isError = false) {
 
 function errorPayload(err: unknown) {
   if (err instanceof SkillHubError) {
+    let message = err.message;
+    if (err.code === "E_NOT_FOUND") {
+      const rawSuggestions = err.details?.suggestions;
+      const suggestions = Array.isArray(rawSuggestions)
+        ? rawSuggestions.filter((name): name is string => typeof name === "string")
+        : [];
+      if (suggestions.length > 0) message += ` Did you mean: ${suggestions.join(", ")}?`;
+      message += " Use skill_search for task-based lookup.";
+    }
     return {
       ok: false,
       code: err.code,
-      message: err.message,
+      message,
       details: err.details ?? null,
     };
   }

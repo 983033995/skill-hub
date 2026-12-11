@@ -1,4 +1,4 @@
-import { open, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import { SkillHubError, isPathInside, resolveAbsolutePath } from "@skill-hub/shared";
@@ -164,6 +164,19 @@ export async function auditSkillTree(
     summary[finding.severity] += 1;
   };
 
+  function skipPath(relative: string, message: string, cause?: unknown): void {
+    if (!relative) throw new SkillHubError({ code: "E_PATH", message, cause });
+    complete = false;
+    addFinding({
+      ruleId: "external-link",
+      severity: "high",
+      message,
+      file: relative,
+      line: 1,
+      excerpt: "",
+    });
+  }
+
   async function walk(current: string, relative: string, depth: number): Promise<void> {
     if (
       ++entryCount > MAX_ENTRIES ||
@@ -185,13 +198,28 @@ export async function auditSkillTree(
       });
       return;
     }
-    const resolved = await realpath(current).catch((cause) => {
-      throw new SkillHubError({ code: "E_PATH", message: `无法解析审计路径: ${current}`, cause });
-    });
-    if (!isPathInside(resolved, rootReal)) {
-      throw new SkillHubError({ code: "E_PATH", message: `Skill 内部链接越界: ${current}` });
+    let resolved: string;
+    try {
+      resolved = await realpath(current);
+    } catch (cause) {
+      skipPath(relative, "无法解析审计路径，已跳过", cause);
+      return;
     }
-    const info = await stat(resolved);
+    if (!isPathInside(resolved, rootReal)) {
+      skipPath(relative, "Skill 内部链接越界，已跳过");
+      return;
+    }
+    let info;
+    try {
+      info = await lstat(resolved, { bigint: true });
+    } catch (cause) {
+      skipPath(relative, "无法检查审计路径，已跳过", cause);
+      return;
+    }
+    if (info.isSymbolicLink()) {
+      skipPath(relative, "审计路径发生变化，已跳过");
+      return;
+    }
     if (info.isDirectory()) {
       if (visited.has(resolved)) {
         complete = false;
@@ -253,25 +281,49 @@ export async function auditSkillTree(
       });
       return;
     }
-    const handle = await open(
-      resolved,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
+    let handle;
+    try {
+      handle = await open(
+        resolved,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw cause;
+      skipPath(relative, "审计文件在打开前发生变化，已跳过", cause);
+      return;
+    }
     let bytes: Buffer;
     try {
-      const before = await handle.stat();
-      if (!before.isFile() || before.size !== info.size)
-        throw new SkillHubError({ code: "E_PATH", message: "审计文件在读取前发生变化" });
-      const buffer = Buffer.alloc(before.size + 1);
+      const before = await handle.stat({ bigint: true });
+      // Verify the opened file and its canonical path before reading any bytes.
+      if (
+        !before.isFile() ||
+        before.dev !== info.dev ||
+        before.ino !== info.ino ||
+        before.size !== info.size ||
+        (await realpath(resolved).catch(() => null)) !== resolved
+      ) {
+        skipPath(relative, "审计文件在读取前发生变化，已跳过");
+        return;
+      }
+      const buffer = Buffer.alloc(Number(before.size) + 1);
       let length = 0;
       while (length < buffer.length) {
         const read = await handle.read(buffer, length, buffer.length - length, null);
         if (!read.bytesRead) break;
         length += read.bytesRead;
       }
-      const after = await handle.stat();
-      if (length !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs)
-        throw new SkillHubError({ code: "E_PATH", message: "审计期间文件发生变化，请重试" });
+      const after = await handle.stat({ bigint: true });
+      if (
+        BigInt(length) !== before.size ||
+        after.size !== before.size ||
+        after.mtimeNs !== before.mtimeNs ||
+        after.ctimeNs !== before.ctimeNs
+      ) {
+        skipPath(relative, "审计期间文件发生变化，已跳过");
+        return;
+      }
       bytes = buffer.subarray(0, length);
     } finally {
       await handle.close();
@@ -309,14 +361,14 @@ export async function auditSkillTree(
         });
       }
     }
-    if ((info.mode & 0o111) !== 0) {
+    if ((info.mode & 0o111n) !== 0n) {
       addFinding({
         ruleId: "executable-file",
         severity: "info",
         message: "文件带有执行权限；Skill 不会由 audit 自动执行",
         file,
         line: 1,
-        excerpt: `mode=${(info.mode & 0o777).toString(8)}`,
+        excerpt: `mode=${(info.mode & 0o777n).toString(8)}`,
       });
     }
   }

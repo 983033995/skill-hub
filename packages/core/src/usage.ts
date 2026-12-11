@@ -16,6 +16,8 @@ export interface SkillUsageEvent {
   kind?: "body" | "attachment";
   phase?: "initial" | "continuation";
   content?: ContextEstimate;
+  searchRank?: number;
+  searchAgeMs?: number;
   errorCode?: string;
 }
 
@@ -89,6 +91,8 @@ function validEvent(value: unknown): value is SkillUsageEvent {
           "kind",
           "phase",
           "content",
+          "searchRank",
+          "searchAgeMs",
           "errorCode",
         ].includes(key),
     )
@@ -122,6 +126,15 @@ function validEvent(value: unknown): value is SkillUsageEvent {
   if (
     e.candidates !== undefined &&
     (!Array.isArray(e.candidates) || !e.candidates.every(validName))
+  )
+    return false;
+  if (
+    (e.searchRank !== undefined || e.searchAgeMs !== undefined) &&
+    (!e.success ||
+      e.operation !== "read" ||
+      e.phase !== "initial" ||
+      (e.searchRank !== undefined && (!isCount(e.searchRank) || e.searchRank < 1)) ||
+      (e.searchAgeMs !== undefined && (!isCount(e.searchAgeMs) || e.searchAgeMs > 600000)))
   )
     return false;
   if (!e.success) return typeof e.errorCode === "string" && /^E_[A-Z_]+$/.test(e.errorCode);
@@ -216,6 +229,7 @@ export async function readUsageReport(options: {
   let searchCalls = 0;
   let readCalls = 0;
   let errors = 0;
+  const adoption = { top1: 0, top3: 0, matchedReads: 0, directReads: 0, notFound: 0 };
   const row = (name: string, origin: UsageOrigin) => {
     const key = JSON.stringify([origin, name]);
     let value = byKey.get(key);
@@ -262,6 +276,7 @@ export async function readUsageReport(options: {
     else readCalls++;
     if (!event.success) {
       errors++;
+      if (event.operation === "read" && event.errorCode === "E_NOT_FOUND") adoption.notFound++;
       if (event.name) row(event.name, event.origin).errors++;
       continue;
     }
@@ -270,6 +285,14 @@ export async function readUsageReport(options: {
         if (!options.name || name === options.name) row(name, event.origin).appearances++;
       }
       continue;
+    }
+    if (event.phase === "initial") {
+      if (event.searchRank === undefined) adoption.directReads++;
+      else {
+        adoption.matchedReads++;
+        if (event.searchRank === 1) adoption.top1++;
+        if (event.searchRank <= 3) adoption.top3++;
+      }
     }
     const entry = row(event.name!, event.origin);
     if (event.kind === "attachment") entry.attachmentReads++;
@@ -292,6 +315,7 @@ export async function readUsageReport(options: {
     searchCalls,
     readCalls,
     errors,
+    adoption,
     actualModelTokens: null,
     actualCost: null,
     estimateMethod: "utf8-heuristic-v1",
@@ -301,7 +325,7 @@ export async function readUsageReport(options: {
       estimatedTokens: [...byKey.values()].reduce((sum, s) => sum + s.estimatedReturnedTokens, 0),
     },
     coverage:
-      "Hub service calls only; initial reads are requests, not unique tasks. Missing history is unknown. Returned text excludes envelopes, caches and model billing.",
+      "Hub service calls only. Adoption counts initial reads with a recorded search rank; directReads includes all unlinked initial reads, including legacy events. A match does not prove a shared session or model use. Missing history is unknown. Returned text excludes envelopes, caches and model billing.",
     skills: [...byKey.values()].sort(
       (a, b) =>
         b.initialBodyReads - a.initialBodyReads ||

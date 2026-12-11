@@ -136,6 +136,60 @@ it("accepts 101 search candidates but still enforces the per-event byte bound", 
   expect(report.skills.every((skill) => skill.appearances === 1)).toBe(true);
 });
 
+it("counts recorded ranks and unlinked initial reads across v1 logs with the same report filters", async () => {
+  const { file } = await workspace();
+  const notFound = { success: false, errorCode: "E_NOT_FOUND" } as const;
+  for (const value of [
+    event(),
+    event({ searchRank: 1, searchAgeMs: 0 }),
+    event({ searchRank: 3, searchAgeMs: 600000, kind: "attachment" }),
+    event({ searchRank: 4, searchAgeMs: 4000 }),
+    event({ phase: "continuation" }),
+    event({ origin: "web", searchRank: 1, searchAgeMs: 0 }),
+    event({ name: "beta", searchRank: 1, searchAgeMs: 0 }),
+    event({ at: "2026-09-01T00:00:00Z", searchRank: 1, searchAgeMs: 0 }),
+    event(notFound),
+    event({ ...notFound, operation: "search" }),
+    event({ success: false, errorCode: "E_PATH" }),
+  ]) {
+    await appendUsage(file, value);
+  }
+  expect(await readUsageReport({ file, now, days: 7, origin: "mcp", name: "alpha" })).toMatchObject(
+    {
+      complete: true,
+      adoption: { top1: 1, top3: 2, matchedReads: 3, directReads: 1, notFound: 1 },
+    },
+  );
+  expect(await readUsageReport({ file, now })).toMatchObject({
+    complete: true,
+    adoption: { top1: 4, top3: 5, matchedReads: 6, directReads: 1, notFound: 1 },
+  });
+});
+
+it("rejects invalid ranks, ages and attribution on events other than successful initial reads", async () => {
+  const { file } = await workspace();
+  await appendUsage(file, event());
+  const invalid = [
+    event({ searchRank: 0 }),
+    event({ searchRank: 1.5 }),
+    event({ searchRank: Number.MAX_SAFE_INTEGER + 1 }),
+    event({ searchAgeMs: -1 }),
+    event({ searchAgeMs: 1.5 }),
+    event({ searchAgeMs: 600001 }),
+    event({ phase: "continuation", searchRank: 1 }),
+    event({ operation: "search", candidates: ["alpha"], searchAgeMs: 5 }),
+    event({ success: false, errorCode: "E_NOT_FOUND", searchRank: 1 }),
+  ];
+  for (const value of invalid)
+    await expect(appendUsage(file, value)).rejects.toMatchObject({ code: "E_CONFIG" });
+  await appendFile(file, invalid.map((value) => JSON.stringify(value) + "\n").join(""));
+  expect(await readUsageReport({ file, now })).toMatchObject({
+    complete: false,
+    issues: invalid.map((_, index) => ({ line: index + 2, code: "E_PARSE" })),
+    adoption: { top1: 0, top3: 0, matchedReads: 0, directReads: 1, notFound: 0 },
+  });
+});
+
 it("retains healthy records beside corrupt, invalid and incomplete lines", async () => {
   const { file } = await workspace();
   await appendUsage(file, event());

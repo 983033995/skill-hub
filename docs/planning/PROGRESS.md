@@ -860,3 +860,10 @@ P24-02后续验收完成：用户回复“可以”明确授权仅重启4173本�
 
 - 将根 `package.json`、7 个 workspace 包与共享版本常量 `SKILL_HUB_VERSION` 统一升至 `0.3.0`，同步更新 `CHANGELOG.md`、`HARNESS.md`、`docs/planning/STATUS.md`、中英文 `README`（如实注明 0.3.0 已准备就绪待打 tag 通过 GitHub Actions OIDC 发布，当前 npm 最新已发布版本为 0.2.3）及版本门禁测试（`packages/shared/src/index.test.ts`、`tests/unit/smoke.test.ts`、`tests/unit/npm-release.test.ts`）。
 - 仅在分支准备发布候选清单与本地打包/安装验收（`published=false`），未创建或推送 `v0.3.0` git tag，未触发真实 npm OIDC 发布。
+
+### 2026-12-11 — M3 Wave 2：CLI 接线与文档
+
+- WP3.0：[ADR 0017](../adr/0017-mcp-skills-extension-sdk-strategy.md) 已记录 SDK v2 单 stdio 入口及四个协议日期的探针。WP3.1 的配置与扩展契约同步至 API 和 MCP 集成指南：现代协议且显式启用才挂载，可用 `SKILL_HUB_MCP_SKILLS=on|off` 覆盖 `mcp_skills`；精选枚举与完整资格精确读取分开。真实 Hub、安装包和宿主验证不以探针或本文档代替。
+- WP3.2：编译 CLI 接通 install/adopt/update/ingest 的 `--allow-audit-risk`，保留默认写入审计门、`E_CONFLICT/audit_blocked`、update token v2 与历史回执。外置扫描需要同时指定扫描器和允许上传；审计不完整时始终拒绝写入。
+- WP3.3：公开导出 `previewExternalLock` 与相关类型，新增 Vercel Skills / Skillshare 的只读 `import-preview`。回归覆盖显式 `github:owner/repo[/subpath]`，确认缺失的多级本地路径不会调用 Git。
+- CLI 回归在隔离临时 Hub 运行，GitHub 路径用替身验证，不访问真实仓库。预览前后比较临时目录、文件权限、修改时间及内容；未改个人 Hub、宿主配置或发布状态。

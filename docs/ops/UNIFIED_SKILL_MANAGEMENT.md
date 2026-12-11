@@ -13,6 +13,7 @@ rtk pnpm hub takeover --include-plugins --out outputs/takeover.json
 # 新技能直接装入 Hub，不需要先装到某个 Agent
 rtk pnpm hub install ./my-skill
 rtk pnpm hub install owner/repo --skill skill-name --ref main
+rtk pnpm hub install github:owner/repo/skills/skill-name --ref main
 # 核对预览后：
 rtk pnpm hub install owner/repo --skill skill-name --ref main --apply --yes
 
@@ -41,6 +42,38 @@ rtk pnpm hub adopt owner/repo --skill skill-name --apply --yes
 `update` 预览的 `changes[]` 给出文件/目录增删改、内容摘要和执行位变化，不保存正文；报告仍含私有文件名、路径和描述，应留在本地。应用时重复相同的名称选择并带 planToken、apply、yes；省略名称的预览与应用都表示当时所有锁项。缺 token 会报 E_CONFIG；上游、本地、选中来源锁、目标集或位置改变时，旧 token 会报 E_CONFLICT，应重新预览而不是强制覆盖。
 
 仓库 commit 变化但 Skill 内容未变时，Diff 可以为空，但 `sourceLockChanged=true`，旧计划仍失效。token 不代表执行授权、不防同用户主动篡改、不冻结在线上游包；没有时间到期规则，仅内容/版本/位置一致时有效。install/adopt/rollback 不使用此 token，既有确认与备份规则不变。接口迁移见 [ADR 0011](../adr/0011-managed-update-plan-binding.md)。
+
+### 写入前审计（M3）
+
+先预览 `install`、`adopt`、`update` 或 `ingest --dry-run`。有阻断时看逐项审计；
+实际写入被拒绝时退出 2，JSON 为 `E_CONFLICT`，`details.reason="audit_blocked"`。
+只有审计完整且确需接受 high/critical 发现时才用 `--allow-audit-risk`。
+`complete=false` 时先解决未扫描内容或外置回执问题。该选项不改变原有写入确认，
+不会去执行 Skill 脚本；成功接受风险的记录在 `history.jsonl` 的 `detail.auditOverride`。
+
+update 的 v2 指纹绑定审计摘要和风险接受设置；旧 token 需要重新预览。接受风险时，
+预览与应用均须带该选项，应用仍需 `--plan-token <token> --apply --yes`。
+`check-updates`、`list`、`migrate-source` 和 `rollback` 不接受这个选项。
+
+外置扫描器默认关闭。如明确允许将目标 Skill 快照交给外置扫描器处理，须同时设置
+`SKILL_HUB_EXTERNAL_SCANNER=agent-scan` 与 `SKILL_HUB_EXTERNAL_SCANNER_ALLOW_UPLOAD=1`，
+并预先在 `PATH` 上提供 `snyk-agent-scan` 0.7.4，Hub 不负责安装。默认只跑本地静态审计；
+启用外置后两道门都要完成。版本不符、执行失败或报告未覆盖完整目标会阻断写入，
+`--allow-audit-risk` 不能放行不完整的扫描。静态发现和扫描完成都不能证明 Skill 执行安全。
+
+### 预览 Vercel Skills 或 Skillshare 锁（M3）
+
+```bash
+rtk pnpm hub import-preview --from vercel-skills --json
+rtk pnpm hub import-preview --from vercel-skills --file ./skills-lock.json --json
+rtk pnpm hub import-preview --from skillshare --file /path/to/.metadata.json --json
+```
+
+Vercel 默认读取全局锁；显式传入文件名为 `skills-lock.json` 的锁按项目格式解析。
+Skillshare 未给路径时读取当前目录的 `.metadata.json`。先检查 `issues` 和不可映射项，
+再看 `canonicalPresent` 与 `managedLocked`。外部 hash 不替代 Hub 完整树校验。
+报告有时会给 `install` 或 `adopt --dry-run` 建议；预览本身不会执行建议、联网或写盘。
+后续单独运行建议时才会获取上游并执行正常审计。
 
 ## 来源锁迁移与固定 Git 版本
 

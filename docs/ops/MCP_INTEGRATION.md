@@ -1,6 +1,6 @@
 # MCP integration
 
-Status: Active · Updated: 2026-10-29 · Transport: local stdio · Scope: read-only
+Status: Active · Updated: 2026-12-11 · Transport: local stdio · Scope: read-only
 
 Skill Hub can serve the same local Skill library to multiple agents. Install the program from npm, then configure each host to run the stdio server and point to the same Hub. Host configuration is explicit and per client.
 
@@ -94,6 +94,39 @@ The default `full` profile exposes 11 read-only tools:
 Set `SKILL_HUB_MCP_MODE=runtime` to expose only three tools: `skill_search`, `skill_read`, and `skill_files`. Use `skill_search` for an unknown Skill name, `skill_read` directly for a known name, and `skill_files` before reading attachments. This instruction works in both profiles; do not make `skill_fetch` a requirement for hosts using `runtime`.
 
 The MCP server does not expose install/update, sync/apply, restore, or arbitrary script execution. Use the CLI for managed changes and review its preview before applying.
+
+## M3 preview: optional MCP Skills extension
+
+This section describes the v0.4.0 contract in [ADR 0017](../adr/0017-mcp-skills-extension-sdk-strategy.md).
+The pinned npm examples above do not support it. The ADR records an isolated SDK probe;
+the actual Hub server, installed package and desktop hosts have separate acceptance steps.
+
+The same stdio command serves legacy and modern clients. Only a client that negotiates the modern
+protocol (date `2026-07-28` in the ADR probe) can see `io.modelcontextprotocol/skills`.
+The legacy tool lists remain 11 tools in `full` and three in `runtime`. The extension switch is
+independent of the tool profile.
+
+For a compatible build, enable Skills in the Hub config:
+
+```yaml
+mcp_skills:
+  enabled: true
+  include: [my-public-skill]
+  max_list: 20
+```
+
+Or set `SKILL_HUB_MCP_SKILLS=on` in that host's MCP process environment. Use `off` to override
+the YAML setting for a particular host. Leaving it unset follows YAML, which defaults to disabled;
+any value other than `on` or `off` fails startup with `E_CONFIG`.
+
+The listing uses the configured names first, then the `mcp-skills` profile or the last 30 days'
+usage Top-20. Exact reads can reach other eligible canonical Skills as well: `include` and
+`max_list` curate discovery and do not restrict access. Eligible Skills have matching directory
+and frontmatter names, are not archived, and fit within 512 files and 16 MiB each.
+The extension serves files and paged directories using the original bytes and SHA-256;
+it does not append usage records. Its catalog cache hint is public for 300 seconds. Before
+enabling it, check that the connected client may read eligible attachments and cache discovery
+metadata. See the [API contract](../architecture/API.md).
 
 ## Native Skills and OpenCode launcher
 

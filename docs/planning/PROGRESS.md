@@ -838,3 +838,11 @@ P24-02后续验收完成：用户回复“可以”明确授权仅重启4173本�
 
 - 将 `package.json`、7 个 workspace 包与共享版本常量 `SKILL_HUB_VERSION` 统一升至 `0.2.3`，同步更新 `CHANGELOG.md`、`HARNESS.md`、`docs/planning/STATUS.md` 与版本门禁测试，纳入可选本地 BM25 词表（`SKILL_HUB_BM25_KEYWORDS`）与只读 `source-report` 诊断及句柄身份/引号安全加固。
 - 在 `scripts/opencode-hub.mjs` 显式透传 `SKILL_HUB_BM25_KEYWORDS`，使 OpenCode Hub-only 启动器与各客户端统一启用可选本地检索词提示；未启用时不改变既有隔离行为或评测导出。
+
+### 2026-12-11 — M1（v0.2.4 止血与指标基线）Poly Swarm + Codex 协同实现
+
+- 基于 `origin/main`（`123b400`）新建独立分支 `feat/v0.2.4-hardening`，通过 Poly Swarm（`sw-7c890cae`）派发两位 Codex 作者（`codex-core` / `codex-obs`）在隔离 worktree 并行实现 WP1.1–WP1.4，并经跨厂商只读审校官（`verifier-core` `#1820`、`verifier-obs` `#1819`）双双正式 `[review_pass]` 后零冲突合流。
+- WP1.1 静态审计逐项隔离：`auditSkillTree` 遇越界/不可解析子路径改为 `external-link`（high）+ `complete=false` 且绝不读取外部目标；`skillAudit` 改用 `Promise.allSettled` 并新增 `summary.incomplete`，CLI/MCP/Web 三面一致。
+- WP1.2 相近名提示：新增 `suggestSkillNames` 纯函数（规范化前缀/包含 + Damerau-Levenshtein + 轻量 BM25 补位，200 Skill 中位 `<10ms`），在 `E_NOT_FOUND` 的 `details.suggestions` 返回最多 3 个候选，MCP `errorPayload` 在 `message` 内追加提示且不破坏 JSON 契约，绝不自动替代读取。
+- WP1.4 精确采纳指标与 WP1.3 文档版本门禁：usage v1 新增可选 `searchRank`/`searchAgeMs`、进程内按 origin 分桶环形缓冲（32 条 / 600s TTL）与 `adoption` 报告段（向后兼容旧日志，零 query/正文泄漏）；中英文 README 同步至 `0.2.3`，`scripts/check-docs.mjs` 新增 README 安装版本一致性检查。
+- 本地全套门禁通过：`pnpm typecheck`、`pnpm build`、`pnpm lint`、`pnpm docs:check`（67 文件零断链/零版本漂移）、`pnpm eval:check`、`VITEST_MAX_WORKERS=2 pnpm test`（61 文件 / 324 项通过）、`pnpm smoke`、`pnpm check:npm`（97 文件 / 158,507 字节，`published=false`）。真实本机 Hub 只读验证通过（不写入用户目录或客户端配置）；尚未 push、提 PR 或发布 npm `0.2.4`。

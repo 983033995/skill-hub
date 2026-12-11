@@ -64,6 +64,15 @@ it("attributes initial reads to the latest matching search in the same origin an
     ),
   ).rejects.toMatchObject({ code: "E_NOT_FOUND" });
   await withUsageScope("mcp", () => read("alpha", 0, "private.md"));
+  await withUsageScope("mcp", () =>
+    observeRead("alpha", async () => ({
+      name: "alpha",
+      file: "SKILL.md",
+      offset: 0,
+      body: "",
+      notModified: true,
+    })),
+  );
 
   const raw = await readFile(file, "utf8");
   const events = raw
@@ -71,8 +80,13 @@ it("attributes initial reads to the latest matching search in the same origin an
     .split("\n")
     .map((line) => JSON.parse(line));
   expect(events[3]).toMatchObject({ searchRank: 2, searchAgeMs: 60 });
-  expect(events[7]).toMatchObject({ kind: "attachment", searchRank: 2, searchAgeMs: 60 });
-  for (const event of events.slice(4, 7)) {
+  expect(events[7]).toMatchObject({ kind: "attachment", phase: "initial" });
+  expect(events[8]).toMatchObject({
+    kind: "body",
+    phase: "revalidate",
+    content: { estimatedTokens: 0 },
+  });
+  for (const event of events.slice(4)) {
     expect(event).not.toHaveProperty("searchRank");
     expect(event).not.toHaveProperty("searchAgeMs");
   }

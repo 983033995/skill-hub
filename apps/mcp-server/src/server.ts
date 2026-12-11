@@ -138,7 +138,7 @@ const TOOLS = [
   {
     name: "skill_read",
     description:
-      "Read SKILL.md or a text attachment returned by skill_files. Use nextOffset with offset until null when complete text is needed.",
+      'Read SKILL.md or a listed text attachment. For a large Skill, use mode="outline" then section with a returned slug or id. Resume text pages via nextOffset.',
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -157,7 +157,23 @@ const TOOLS = [
           type: "integer",
           minimum: 1,
           maximum: 100000,
-          description: "Maximum characters (full default 20000; runtime default 8000)",
+          description:
+            "Maximum UTF-16 characters (full default 20000; runtime default 8000); ignored in outline mode",
+        },
+        mode: {
+          type: "string",
+          enum: ["full", "outline"],
+          description: "Use full for paged text or outline for a SKILL.md section directory",
+        },
+        section: {
+          type: "string",
+          description:
+            "SKILL.md section slug or id from the outline. Pagination offsets are relative to that section.",
+        },
+        if_none_match: {
+          type: "string",
+          description:
+            "Prior whole-file SHA-256, with or without sha256: prefix; only for offset 0",
         },
       },
       required: ["name"],
@@ -263,7 +279,8 @@ function errorPayload(err: unknown) {
         ? rawSuggestions.filter((name): name is string => typeof name === "string")
         : [];
       if (suggestions.length > 0) message += ` Did you mean: ${suggestions.join(", ")}?`;
-      message += " Use skill_search for task-based lookup.";
+      if (!Array.isArray(err.details?.sections))
+        message += " Use skill_search for task-based lookup.";
     }
     return {
       ok: false,
@@ -356,7 +373,7 @@ export async function createSkillHubMcpServer(
   const runtimeDescriptions: Record<string, string> = {
     skill_search: "Find relevant Skills from task content; returns metadata only. Default top_k=3.",
     skill_read:
-      "Read a named Skill or listed text attachment. Default max_chars=8000; resume via nextOffset only as needed.",
+      'Read a Skill or listed text attachment. For a large Skill use mode="outline" then section. Default max_chars=8000; resume via nextOffset.',
     skill_files:
       "List one Skill directory level before reading attachments; paths are relative to the Skill root.",
   };
@@ -521,7 +538,14 @@ export async function createSkillHubMcpServer(
             "file",
             "offset",
             "max_chars",
+            "mode",
+            "section",
+            "if_none_match",
           ]);
+          const readMode = optionalString(args, "mode");
+          if (readMode !== undefined && readMode !== "full" && readMode !== "outline") {
+            throw new SkillHubError({ code: "E_CONFIG", message: "mode 必须是 full 或 outline" });
+          }
           return textResult(
             await skillRead({
               name: requiredString(args, "name"),
@@ -529,6 +553,9 @@ export async function createSkillHubMcpServer(
               offset: optionalInteger(args, "offset"),
               maxChars:
                 optionalInteger(args, "max_chars") ?? (mode === "runtime" ? 8000 : undefined),
+              mode: readMode,
+              section: optionalString(args, "section"),
+              ifNoneMatch: optionalString(args, "if_none_match"),
             }),
           );
         }

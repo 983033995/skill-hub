@@ -143,6 +143,9 @@ it("counts recorded ranks and unlinked initial reads across v1 logs with the sam
     event(),
     event({ searchRank: 1, searchAgeMs: 0 }),
     event({ searchRank: 3, searchAgeMs: 600000, kind: "attachment" }),
+    event({ kind: "outline" }),
+    event({ kind: "section", phase: "continuation" }),
+    event({ phase: "revalidate", content: estimateContext("") }),
     event({ searchRank: 4, searchAgeMs: 4000 }),
     event({ phase: "continuation" }),
     event({ origin: "web", searchRank: 1, searchAgeMs: 0 }),
@@ -157,12 +160,13 @@ it("counts recorded ranks and unlinked initial reads across v1 logs with the sam
   expect(await readUsageReport({ file, now, days: 7, origin: "mcp", name: "alpha" })).toMatchObject(
     {
       complete: true,
-      adoption: { top1: 1, top3: 2, matchedReads: 3, directReads: 1, notFound: 1 },
+      adoption: { top1: 1, top3: 1, matchedReads: 2, directReads: 1, notFound: 1 },
+      skills: [{ initialBodyReads: 3, outlineReads: 1, sectionReads: 1, revalidations: 1 }],
     },
   );
   expect(await readUsageReport({ file, now })).toMatchObject({
     complete: true,
-    adoption: { top1: 4, top3: 5, matchedReads: 6, directReads: 1, notFound: 1 },
+    adoption: { top1: 4, top3: 4, matchedReads: 5, directReads: 1, notFound: 1 },
   });
 });
 
@@ -177,6 +181,7 @@ it("rejects invalid ranks, ages and attribution on events other than successful 
     event({ searchAgeMs: 1.5 }),
     event({ searchAgeMs: 600001 }),
     event({ phase: "continuation", searchRank: 1 }),
+    event({ kind: "outline", searchRank: 1 }),
     event({ operation: "search", candidates: ["alpha"], searchAgeMs: 5 }),
     event({ success: false, errorCode: "E_NOT_FOUND", searchRank: 1 }),
   ];

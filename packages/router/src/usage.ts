@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import path from "node:path";
 import {
   appendUsage,
   estimateContext,
@@ -67,9 +68,44 @@ async function record(
   }
 }
 
+interface ReadUsageRequest {
+  file?: string;
+  offset?: number;
+  mode?: "full" | "outline";
+  section?: string;
+  ifNoneMatch?: string;
+}
+
+function readKind(
+  file: string,
+  outline: boolean,
+  section: boolean,
+): NonNullable<SkillUsageEvent["kind"]> {
+  if (outline) return "outline";
+  if (section) return "section";
+  return path.posix.normalize(file.trim().replaceAll("\\", "/")).toLowerCase() === "skill.md"
+    ? "body"
+    : "attachment";
+}
+
+function readPhase(offset: number, conditional: boolean): NonNullable<SkillUsageEvent["phase"]> {
+  return conditional ? "revalidate" : offset === 0 ? "initial" : "continuation";
+}
+
 export async function observeRead<
-  T extends { name: string; body: string; file: string; offset: number },
->(name: string, call: () => Promise<T>): Promise<T> {
+  T extends {
+    name: string;
+    body: string;
+    file: string;
+    offset: number;
+    mode?: "outline";
+    section?: object;
+    notModified?: boolean;
+    lead?: string;
+    sections?: Array<{ title: string }>;
+    coreSections?: Array<{ body: string }>;
+  },
+>(name: string, call: () => Promise<T>, request: ReadUsageRequest = {}): Promise<T> {
   const target = usageTarget();
   if (!target) return call();
   let result: T;
@@ -82,19 +118,41 @@ export async function observeRead<
       operation: "read",
       name: safeName,
       success: false,
+      kind: readKind(
+        request.file ?? "SKILL.md",
+        request.mode === "outline",
+        request.section !== undefined,
+      ),
+      phase: readPhase(request.offset ?? 0, request.ifNoneMatch !== undefined),
       errorCode: error instanceof SkillHubError ? error.code : "E_INTERNAL",
     });
     throw error;
   }
-  const initial = result.offset === 0;
+  const kind = readKind(
+    result.file,
+    result.mode === "outline" || request.mode === "outline",
+    result.section !== undefined,
+  );
+  const phase = readPhase(
+    result.offset,
+    result.notModified === true || request.ifNoneMatch !== undefined,
+  );
+  const text =
+    result.mode === "outline"
+      ? [
+          result.lead ?? "",
+          ...(result.sections ?? []).map(({ title }) => title),
+          ...(result.coreSections ?? []).map(({ body }) => body),
+        ].join("\n")
+      : result.body;
   await record(target, {
     operation: "read",
     success: true,
     name: result.name,
-    kind: result.file.toLowerCase() === "skill.md" ? "body" : "attachment",
-    phase: initial ? "initial" : "continuation",
-    ...(initial ? matchSearch(target, result.name) : undefined),
-    content: estimateContext(result.body),
+    kind,
+    phase,
+    ...(kind === "body" && phase === "initial" ? matchSearch(target, result.name) : undefined),
+    content: estimateContext(text),
   });
   return result;
 }

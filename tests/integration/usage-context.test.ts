@@ -117,6 +117,65 @@ it("keeps reads successful on log failure and reports partial static costs witho
     await expect(skillContextCost(input)).rejects.toMatchObject({ code: "E_CONFIG" });
 });
 
+it("isolates progressive reads and revalidation hits/misses from body-first adoption", async () => {
+  const ws = await workspace();
+  const raw = ws.body + "\n# 私密小节\n秘密章节正文\n# More\n" + "content ".repeat(2000);
+  await writeFile(path.join(ws.skill, "SKILL.md"), raw);
+  vi.stubEnv("SKILL_HUB_USAGE_LOG", ws.file);
+  vi.stubEnv("SKILL_HUB_READ_POLICY", "auto-outline");
+  const request = { name: "alpha" };
+  await withUsageScope("mcp", async () => {
+    expect((await skillSearch({ query: "Synthetic multilingual" })).results[0]?.name).toBe("alpha");
+    await skillRead({ ...request, file: "private-attachment.md" });
+    const outline = await skillRead({ ...request, mode: "outline" });
+    expect((await skillRead(request)).autoOutline).toBe(true);
+    const section = await skillRead({ ...request, section: "私密小节", maxChars: 3 });
+    await skillRead({ ...request, section: "私密小节", offset: section.nextOffset! });
+    await expect(skillRead({ ...request, ifNoneMatch: outline.hash })).resolves.toMatchObject({
+      notModified: true,
+    });
+    await expect(
+      skillRead({ ...request, ifNoneMatch: "stale", maxChars: 2 }),
+    ).resolves.toMatchObject({ body: "--" });
+    const first = await skillRead({ ...request, mode: "full", maxChars: 6 });
+    await skillRead({ ...request, offset: first.nextOffset!, maxChars: 5 });
+    await expect(skillRead({ ...request, section: "missing" })).rejects.toMatchObject({
+      code: "E_NOT_FOUND",
+    });
+  });
+  const report = await readUsageReport({ file: ws.file });
+  expect(report).toMatchObject({
+    complete: true,
+    readCalls: 10,
+    errors: 1,
+    adoption: { top1: 1, top3: 1, matchedReads: 1, directReads: 0, notFound: 0 },
+    skills: [
+      {
+        initialBodyReads: 1,
+        continuationBodyReads: 1,
+        attachmentReads: 1,
+        outlineReads: 2,
+        sectionReads: 2,
+        revalidations: 2,
+      },
+    ],
+  });
+  const rawLog = await readFile(ws.file, "utf8");
+  const events = rawLog
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(events.filter(({ searchRank }) => searchRank !== undefined)).toMatchObject([
+    { kind: "body", phase: "initial", searchRank: 1 },
+  ]);
+  expect(events.filter(({ phase }) => phase === "revalidate")).toMatchObject([
+    { content: { utf16Chars: 0 } },
+    { content: { utf16Chars: 2 } },
+  ]);
+  for (const privateValue of [ws.home, "私密小节", "秘密章节正文", "sha256:", "private-attachment"])
+    expect(rawLog).not.toContain(privateValue);
+});
+
 it("actual MCP and HTTP entrypoints keep Web browsing separate while runtime still has three tools", async () => {
   const ws = await workspace();
   vi.stubEnv("SKILL_HUB_USAGE_LOG", ws.file);

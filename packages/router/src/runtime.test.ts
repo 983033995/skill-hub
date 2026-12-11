@@ -1,19 +1,137 @@
 import { mkdtemp, mkdir, open, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildCatalog, scanSkills, writeCatalog } from "@skill-hub/core";
 import { SkillHubError } from "@skill-hub/shared";
 import { loadHubSkills, skillAudit, skillExplain, skillFetch, skillPaths } from "./hub-service.js";
-import { skillFiles, skillList, skillRead } from "./runtime.js";
+import { inspectSkillRead, inspectSkillText, skillFiles, skillList, skillRead } from "./runtime.js";
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("Hub runtime progressive reads", () => {
+  it("paginates a selected section in UTF-16 while using the exact whole-file hash", async () => {
+    const { catalogPath, realSkill } = await createRuntimeFixture();
+    const content = "Lead\n\n# 中文\n🙂 parent\n## child\ntext\n# Tail\nrest";
+    await writeFile(path.join(realSkill, "SKILL.md"), content);
+    const options = { name: "runtime-skill", catalogPath };
+    const full = await skillRead(options);
+    const outline = await skillRead({ ...options, mode: "outline", maxChars: 0 });
+    expect(outline).toMatchObject({
+      mode: "outline",
+      lead: "Lead",
+      totalChars: content.length,
+      hash: full.hash,
+    });
+    const section = { ...options, section: outline.sections![0]!.id };
+    const page = await skillRead({ ...section, maxChars: 6 });
+    const remaining = await skillRead({ ...section, offset: page.nextOffset! });
+    const expected = "# 中文\n🙂 parent\n## child\ntext\n";
+    expect(page).toMatchObject({
+      offset: 0,
+      nextOffset: 6,
+      totalChars: expected.length,
+      fileTotalChars: content.length,
+      hash: full.hash,
+    });
+    expect(page.body + remaining.body).toBe(expected);
+    expect(remaining.nextOffset).toBeNull();
+    await expect(skillRead({ ...section, offset: expected.length + 1 })).rejects.toMatchObject({
+      code: "E_CONFIG",
+    });
+    await expect(skillRead({ ...options, section: "nope" })).rejects.toMatchObject({
+      code: "E_NOT_FOUND",
+      details: { sections: outline.sections },
+    });
+    await expect(skillRead({ ...section, ifNoneMatch: full.hash })).resolves.toMatchObject({
+      notModified: true,
+      body: "",
+      totalChars: expected.length,
+      fileTotalChars: content.length,
+    });
+  });
+
+  it("validates read combinations and only suppresses content for the current digest", async () => {
+    const { catalogPath, realSkill } = await createRuntimeFixture();
+    const options = { name: "runtime-skill", catalogPath };
+    const first = await skillRead(options);
+    for (const ifNoneMatch of [first.hash, first.hash.slice(7)]) {
+      expect(await skillRead({ ...options, ifNoneMatch })).toMatchObject({
+        notModified: true,
+        hash: first.hash,
+        totalChars: first.totalChars,
+        body: "",
+        offset: 0,
+        nextOffset: null,
+        truncated: false,
+      });
+    }
+    for (const invalid of [
+      { mode: "outline" as const, section: "abc" },
+      { mode: "outline" as const, file: "references/a.md" },
+      { section: "abc", file: "references/a.md" },
+      { ifNoneMatch: first.hash, offset: 1 },
+    ])
+      await expect(skillRead({ ...options, ...invalid })).rejects.toMatchObject({
+        code: "E_CONFIG",
+      });
+    const attachment = await skillRead({ ...options, file: "references/a.md" });
+    await expect(
+      skillRead({ ...options, file: attachment.file, ifNoneMatch: attachment.hash }),
+    ).resolves.toMatchObject({ notModified: true, totalChars: 1 });
+    await writeFile(path.join(realSkill, "SKILL.md"), "New version");
+    const changed = await skillRead({ ...options, ifNoneMatch: first.hash, maxChars: 3 });
+    expect(changed).toMatchObject({ body: "New", nextOffset: 3 });
+    expect(changed.hash).not.toBe(first.hash);
+    expect(changed).not.toHaveProperty("notModified");
+    await writeFile(path.join(realSkill, "SKILL.md"), Buffer.from([0]));
+    await expect(skillRead({ ...options, ifNoneMatch: first.hash })).rejects.toMatchObject({
+      code: "E_PATH",
+    });
+  });
+
+  it("auto-outlines only implicit first reads above 12000 and never affects fetch or diagnostics", async () => {
+    const { catalogPath, realSkill } = await createRuntimeFixture();
+    const options = { name: "runtime-skill", catalogPath };
+    const marker = "Intro\n\n# Heading\n";
+    const boundary = marker.padEnd(12000, "x");
+    const file = path.join(realSkill, "SKILL.md");
+    await writeFile(file, boundary);
+    vi.stubEnv("SKILL_HUB_READ_POLICY", "auto-outline");
+    expect((await skillRead(options)).body).toBe(boundary);
+    await writeFile(file, `${boundary}x`);
+    expect(await skillRead(options)).toMatchObject({
+      autoOutline: true,
+      mode: "outline",
+      hint: expect.stringContaining("section"),
+    });
+    expect(await skillRead({ ...options, file: "./SKILL.md", maxChars: 1 })).toMatchObject({
+      autoOutline: true,
+    });
+    for (const override of [{ mode: "full" as const }, { offset: 0 }, { ifNoneMatch: "stale" }]) {
+      expect((await skillRead({ ...options, ...override })).body).toBe(`${boundary}x`);
+    }
+    for (const fullRead of [skillFetch, inspectSkillRead, inspectSkillText]) {
+      expect((await fullRead(options)).body).toBe(`${boundary}x`);
+    }
+    expect(await skillRead({ ...options, file: "references/a.md" })).toMatchObject({ body: "a" });
+    vi.stubEnv("SKILL_HUB_READ_POLICY", "");
+    expect((await skillRead(options)).body).toBe(`${boundary}x`);
+  });
+
   it("suggests the registered name without substituting it in exact-name services", async () => {
     const fixture = await createRuntimeFixture();
     const configPath = path.join(fixture.root, "config.yaml");
     await writeFile(configPath, "agents: []\n");
     const options = { name: "runtiem-skill", catalogPath: fixture.catalogPath, configPath };
-    for (const lookup of [skillRead, skillFiles, skillFetch, skillAudit, skillPaths, skillExplain]) {
+    for (const lookup of [
+      skillRead,
+      skillFiles,
+      skillFetch,
+      skillAudit,
+      skillPaths,
+      skillExplain,
+    ]) {
       await expect(lookup(options)).rejects.toMatchObject({
         code: "E_NOT_FOUND",
         details: { name: options.name, suggestions: ["runtime-skill"] },

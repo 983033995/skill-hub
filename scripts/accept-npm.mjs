@@ -103,7 +103,10 @@ async function main() {
   );
   assert.equal(stageManifest.scripts, undefined);
   assert.notEqual(stageManifest.private, true);
-  assert.deepEqual(Object.keys(stageManifest.dependencies), ["@modelcontextprotocol/sdk"]);
+  assert.deepEqual(Object.keys(stageManifest.dependencies).sort(), [
+    "@modelcontextprotocol/sdk",
+    "yaml",
+  ]);
   assert.ok(!JSON.stringify(stageManifest).includes("workspace:"));
   checks.push("packed file allowlist, no install hooks or workspace registry dependencies");
 

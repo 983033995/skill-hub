@@ -4,7 +4,7 @@
 |------|-----|
 | 状态 | Active |
 | 最后更新 | 2026-12-11 |
-| 当前焦点 | **M1（v0.2.4）止血与指标基线** |
+| 当前焦点 | **M1 已合入 main（PR #21）；M2（v0.3.0 降本提效）已交付并准备 v0.3.0** |
 | 用法 | 领取任务时改 Status/Owner；完成时改 `done` 并写 PROGRESS |
 
 **状态**：`todo` | `in_progress` | `blocked` | `done` | `cancelled`
@@ -13,11 +13,12 @@
 
 ## 当前焦点
 
-- M1：WP1.1 隔离静态审计失败，WP1.2 补充相近名称提示，WP1.3 同步 0.2.3 npm 安装示例并检查版本漂移，WP1.4 记录搜索候选排名与首段读取的关联。
-- 采纳统计按筛选后的读取请求计数：`top1`、`top3` 和 `matchedReads` 来自已记录排名，`directReads` 含旧日志及其他未关联首段，`notFound` 只计读取返回的 `E_NOT_FOUND`。每个进程按入口保留最近 32 次成功搜索，只匹配同一日志路径内最近 10 分钟的候选，不推断会话或模型实际采用。
-- 已实现：受管安装/更新/回滚/同内容来源迁移、按需 MCP、Web 使用率与预算、主流 Agent 来源盘点。
+- M1（PR #21，`f920f71`）已合入 `main`：WP1.1 静态审计逐项隔离、WP1.2 相近名提示、WP1.3 README 0.2.3 版本门禁、WP1.4 搜索至首读采纳关联。
+- M2（`feat/m2-v0.3.0`）已交付并待合入 `main`与准备 `v0.3.0`：WP2.0 `managed`/`hub-service` 模块拆分与 `yaml@2.9.1` 合规 frontmatter、WP2.1/2.2 分段读取（`outline`/`section`/`if_none_match`）与 usage 分母隔离、WP2.3 `skill-hub lint`、WP2.6 `stale`/`archived` 全链路、WP2.4 评测采样与 ADR 0015/0016、WP2.7 只读 Web 面板。
+- 采纳统计按筛选后的读取请求计数：`top1`、`top3` 和 `matchedReads` 来自已记录排名（M2 起收口为仅正文首读），`directReads` 含旧日志及其他未关联正文首段，`notFound` 只计读取返回的 `E_NOT_FOUND`。每个进程按入口保留最近 32 次成功搜索，只匹配同一日志路径内最近 10 分钟的候选，不推断会话或模型实际采用。
+- 已实现：受管安装/更新/回滚/同内容来源迁移、按需 MCP、Web 使用率与预算/只读诊断、主流 Agent 来源盘点。
 - 当前复核：见 [2026-10-26 完成情况审计](COMPLETION_REVIEW_20261026.md)；历史条目的测试数量与部署记录只描述当时状态。
-- 待完成：Owner 复核路由标签及显式 live Jev 授权；WorkBuddy/Qoder 模型/GUI 回归；HTTP MCP已从当前源码撤回；已发布0.2.1历史包不变，自动升级仍未交付。
+- 待完成：Owner 复核路由标签及显式 live Jev 授权；WorkBuddy/Qoder 模型/GUI 回归；Web 375px Ego Lite 实机视觉复验；HTTP MCP已从当前源码撤回；已发布0.2.1历史包不变，自动升级仍未交付。
 - 生产 Skill、客户端配置和运行服务变更仍须按当前任务的显式授权范围执行。
 
 ---

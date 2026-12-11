@@ -76,6 +76,10 @@ describe("integration: runtime CLI/MCP surface", () => {
       });
       expect(invalid.isError).toBe(true);
       expect(JSON.parse(textContent(invalid))).toMatchObject({ code: "E_CONFIG" });
+      for (const name of ["skill_fetch", "skill_files", "skill_read", "skill_audit"]) {
+        await expectSuggestions(client, name, "surfaec-skill", ["surface-skill"]);
+      }
+      await expectSuggestions(client, "skill_read", "xyzzy", []);
     } finally {
       await client.close();
       await server.close();
@@ -146,6 +150,8 @@ describe("integration: runtime CLI/MCP surface", () => {
       });
       expect(outside.isError).toBe(true);
       expect(JSON.parse(textContent(outside)).code).toBe("E_PATH");
+      await expectSuggestions(client, "skill_read", "runtiem-proof", ["runtime-proof"]);
+      await expectSuggestions(client, "skill_files", "runtiem-proof", ["runtime-proof"]);
     } finally {
       await client.close();
       await server.close();
@@ -159,6 +165,19 @@ describe("integration: runtime CLI/MCP surface", () => {
     await expect(createSkillHubMcpServer()).rejects.toMatchObject({ code: "E_CONFIG" });
   });
 });
+
+async function expectSuggestions(client: Client, tool: string, name: string, suggestions: string[]) {
+  const result = await client.callTool({ name: tool, arguments: { name } });
+  expect(result.isError).toBe(true);
+  const payload = JSON.parse(textContent(result));
+  const hint = suggestions.length ? `Did you mean: ${suggestions.join(", ")}? ` : "";
+  expect(payload).toEqual({
+    ok: false,
+    code: "E_NOT_FOUND",
+    message: `skill 不存在: ${name} ${hint}Use skill_search for task-based lookup.`,
+    details: { name, suggestions },
+  });
+}
 
 async function callJson(
   client: Client,

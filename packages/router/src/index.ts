@@ -30,6 +30,7 @@ export {
   skillMatchesProfile,
 } from "./profile.js";
 export type { ProfileDef } from "./profile.js";
+export { createMcpSkillSource, InvalidMcpSkillsCursor, parseMcpSkillUri } from "./mcp-skills.js";
 export { ExternalRouterEngine, createExternalRouter } from "./external.js";
 export { TypeSafeRouterEngine, createTypeSafeRouter } from "./typesafe.js";
 export type { TypeSafeRequestMetrics, TypeSafeRouterOptions } from "./typesafe.js";

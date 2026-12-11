@@ -3,13 +3,16 @@ import console from "node:console";
 import process from "node:process";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { Client } from "../apps/mcp-server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
-import { StdioClientTransport } from "../apps/mcp-server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { Client as ModernClient } from "@modelcontextprotocol/client";
+import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
+import { StdioClientTransport as ModernStdioTransport } from "@modelcontextprotocol/client/stdio";
 
 const exec = promisify(execFile);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -104,9 +107,11 @@ async function main() {
   assert.equal(stageManifest.scripts, undefined);
   assert.notEqual(stageManifest.private, true);
   assert.deepEqual(Object.keys(stageManifest.dependencies).sort(), [
-    "@modelcontextprotocol/sdk",
+    "@modelcontextprotocol/core",
+    "@modelcontextprotocol/server",
     "yaml",
   ]);
+  assert.equal(stageManifest.devDependencies, undefined);
   assert.ok(!JSON.stringify(stageManifest).includes("workspace:"));
   checks.push("packed file allowlist, no install hooks or workspace registry dependencies");
 
@@ -169,6 +174,11 @@ async function main() {
   });
   assert.ok(!contents.files.some((file) => file.path === "apps/mcp-server/dist/http.js"));
   assert.ok(!JSON.stringify(installedManifest).includes("skill-hub-mcp-http"));
+  for (const name of ["sdk", "client"]) {
+    await assert.rejects(access(path.join(trial, "node_modules/@modelcontextprotocol", name)), {
+      code: "ENOENT",
+    });
+  }
   const bin = (name) => path.join(trial, "node_modules/.bin", name);
   const cli = async (...args) =>
     JSON.parse(
@@ -234,34 +244,117 @@ async function main() {
     "tarball installs in isolated prefix; CLI/npm exec/version/init/templates/profile/install/route/attachment",
   );
 
-  const stdio = new Client({ name: "npm-stdio-acceptance", version: "1" });
-  try {
-    await stdio.connect(
-      new StdioClientTransport({
-        command: process.execPath,
-        args: [bin("skill-hub-mcp")],
-        env: {
-          ...env,
-          SKILL_HUB_MCP_MODE: "runtime",
-          SKILL_HUB_MCP_NO_START: "",
-          SKILL_HUB_MCP_FORCE_START: "",
+  const hubConfigPath = path.join(env.SKILL_HUB_HOME, "config.yaml");
+  await writeFile(
+    hubConfigPath,
+    `${config}\nmcp_skills:\n  enabled: true\n  include: [npm-typescript-fixture]\n`,
+  );
+  const mcpOptions = (mode, skills) => ({
+    command: process.execPath,
+    args: [bin("skill-hub-mcp")],
+    cwd: work,
+    env: {
+      ...env,
+      SKILL_HUB_MCP_MODE: mode,
+      SKILL_HUB_MCP_SKILLS: skills,
+      SKILL_HUB_MCP_NO_START: "",
+      SKILL_HUB_MCP_FORCE_START: "",
+    },
+    stderr: "pipe",
+  });
+  for (const mode of ["full", "runtime"]) {
+    const count = mode === "full" ? 11 : 3;
+    const stdio = new Client({ name: "npm-stdio-acceptance", version: "1" });
+    const transport = new StdioClientTransport(mcpOptions(mode, "on"));
+    try {
+      await stdio.connect(transport);
+      assert.deepEqual(stdio.getServerCapabilities(), { tools: {} });
+      assert.equal((await stdio.listTools()).tools.length, count);
+      const first = await toolJson(stdio, "skill_read", {
+        name: "npm-typescript-fixture",
+        max_chars: 8000,
+      });
+      assert.equal(first.body.length, 8000);
+      const next = await toolJson(stdio, "skill_read", {
+        name: "npm-typescript-fixture",
+        offset: first.nextOffset,
+      });
+      assert.equal(first.body + next.body, text);
+      assert.equal(first.hash, `sha256:${createHash("sha256").update(text).digest("hex")}`);
+      const invalid = await stdio.callTool({ name: "skill_read", arguments: { name: 42 } });
+      assert.equal(invalid.isError, true);
+      assert.equal(JSON.parse(invalid.content[0].text).code, "E_CONFIG");
+    } finally {
+      await stdio.close();
+      await transport.close();
+    }
+
+    for (const flag of ["on", "off"]) {
+      const client = new ModernClient(
+        { name: "npm-modern-acceptance", version: "1" },
+        {
+          versionNegotiation: { mode: { pin: "2026-07-28" } },
         },
-        stderr: "pipe",
-      }),
-    );
-    assert.equal((await stdio.listTools()).tools.length, 3);
-    const first = await toolJson(stdio, "skill_read", { name: "npm-typescript-fixture" });
-    assert.equal(first.body.length, 8000);
-    const next = await toolJson(stdio, "skill_read", {
-      name: "npm-typescript-fixture",
-      offset: first.nextOffset,
-    });
-    assert.equal(first.body + next.body, text);
-    assert.equal(first.hash, `sha256:${createHash("sha256").update(text).digest("hex")}`);
-  } finally {
-    await stdio.close();
+      );
+      const modern = new ModernStdioTransport(mcpOptions(mode, flag));
+      try {
+        await client.connect(modern, { timeout: 5_000 });
+        assert.equal(client.getProtocolEra(), "modern");
+        assert.deepEqual(client.getDiscoverResult().supportedVersions, ["2026-07-28"]);
+        assert.equal((await client.listTools()).tools.length, count);
+        const skills = new SkillsClient(client);
+        assert.deepEqual(
+          client.getServerCapabilities(),
+          flag === "on"
+            ? {
+                tools: {},
+                resources: {},
+                extensions: { "io.modelcontextprotocol/skills": { directoryRead: true } },
+              }
+            : { tools: {} },
+        );
+        assert.equal(skills.supported, flag === "on");
+        const skillUri = "skill://npm-typescript-fixture/SKILL.md";
+        if (flag === "off") {
+          // listResources() short-circuits locally without the capability; exercise the wire.
+          await assert.rejects(client.request({ method: "resources/list" }), { code: -32601 });
+          await assert.rejects(
+            client.request({ method: "resources/read", params: { uri: skillUri } }),
+            { code: -32601 },
+          );
+          continue;
+        }
+        assert.equal(skills.directoryRead, true);
+        const listing = await skills.list();
+        assert.deepEqual(
+          listing.skills.map(({ uri }) => uri),
+          [skillUri],
+        );
+        assert.equal(listing.ttlMs, 300_000);
+        assert.equal(listing.cacheScope, "public");
+        const { skill } = await skills.get(skillUri);
+        const manifest = await skills.read(skill);
+        assert.equal(manifest.verified, true);
+        assert.equal(manifest.text, text);
+        const attachment = await skills.read(skill, "references/proof.txt");
+        assert.equal(attachment.verified, true);
+        assert.equal(attachment.text, "npm attachment proof");
+        const { resources } = await skills.readDirectory(
+          "skill://npm-typescript-fixture/references",
+        );
+        assert.deepEqual(
+          resources.map(({ name }) => name),
+          ["proof.txt"],
+        );
+      } finally {
+        await client.close();
+        await modern.close();
+      }
+    }
   }
-  checks.push("installed stdio binary: real SDK handshake/list/paging/hash");
+  checks.push(
+    "installed stdio binary: v1 paging/hash/errors and modern Skills on/off in full/runtime",
+  );
 
   const fakeNative = path.join(root, "fake-opencode.mjs");
   await writeFile(

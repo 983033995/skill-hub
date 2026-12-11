@@ -1,6 +1,41 @@
 import { describe, expect, it } from "vitest";
 import { parseHubConfigYaml, sourceMappingToProvenance } from "./config.js";
 
+describe("MCP Skills config", () => {
+  it("preserves default compatibility and parses opt-in, include and limit", () => {
+    expect(parseHubConfigYaml("version: 1").mcp_skills).toBeUndefined();
+    expect(parseHubConfigYaml("mcp_skills: { include: [] }").mcp_skills).toEqual({
+      enabled: false,
+      include: [],
+    });
+    expect(
+      parseHubConfigYaml(`mcp_skills:
+  enabled: true
+  include:
+    - skill-two
+    - skill-one
+  max_list: 40
+router:
+  top_k: 4`),
+    ).toMatchObject({
+      mcp_skills: { enabled: true, include: ["skill-two", "skill-one"], max_list: 40 },
+      router: { top_k: 4 },
+    });
+  });
+
+  it.each([
+    "enabled: 'true'",
+    "include: skill-one",
+    "include: [1]",
+    "max_list: 0",
+    "max_list: 1.5",
+  ])("rejects invalid publication configuration: %s", (value) =>
+    expect(() => parseHubConfigYaml(`mcp_skills:\n  ${value}`)).toThrow(
+      expect.objectContaining({ code: "E_CONFIG" }),
+    ),
+  );
+});
+
 describe("hub config skill sources", () => {
   it("parses independent user/workspace/project sources", () => {
     const config = parseHubConfigYaml(`

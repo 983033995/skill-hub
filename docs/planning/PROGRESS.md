@@ -867,3 +867,8 @@ P24-02后续验收完成：用户回复“可以”明确授权仅重启4173本�
 - WP3.2：编译 CLI 接通 install/adopt/update/ingest 的 `--allow-audit-risk`，保留默认写入审计门、`E_CONFLICT/audit_blocked`、update token v2 与历史回执。外置扫描需要同时指定扫描器和允许上传；审计不完整时始终拒绝写入。
 - WP3.3：公开导出 `previewExternalLock` 与相关类型，新增 Vercel Skills / Skillshare 的只读 `import-preview`。回归覆盖显式 `github:owner/repo[/subpath]`，确认缺失的多级本地路径不会调用 Git。
 - CLI 回归在隔离临时 Hub 运行，GitHub 路径用替身验证，不访问真实仓库。预览前后比较临时目录、文件权限、修改时间及内容；未改个人 Hub、宿主配置或发布状态。
+
+### 2026-12-11 — WP3.1 SDK v2 迁移与 0.4.0 统一发布准备
+
+- 完成 M3 Wave 2 WP3.1（`sw-18a467c2`）：`@skill-hub/mcp-server` 迁移至 `@modelcontextprotocol/server@2.5.0` + `@modelcontextprotocol/core@2.5.0`，基于单一 `serveStdio({ era })` 入口保留 4 个旧/现代协议日期的工具契约；新增 `packages/router/src/mcp-skills.ts`、`apps/mcp-server/src/skills-extension.ts` 与可选 `mcp_skills` 配置（`SKILL_HUB_MCP_SKILLS=on|off`，默认关闭，仅现代协议挂载），实现精选 `skills/list`、全集 `skills/get`/`resources/read`/`resources/directory/read` 及独立原始字节读取器（512 文件 / 16 MiB 上限、逐项排除归档/越界/超限 Skill），并同步更新 `scripts/accept-npm.mjs` 依赖白名单（`["@modelcontextprotocol/core","@modelcontextprotocol/server","yaml"]`）与 4 项集成测试夹具。
+- 统一升版至 `0.4.0`（合并推进 M2 `0.3.0` 与 M3 `0.4.0`，不单独推送 `v0.3.0` tag）：将根 `package.json`、7 个 workspace 包、`SKILL_HUB_VERSION`、`HARNESS.md`、`CHANGELOG.md`、中英文 `README`、`docs/planning/STATUS.md` 及版本测试（`packages/shared/src/index.test.ts`、`tests/unit/smoke.test.ts`、`tests/unit/npm-release.test.ts`）统一更新为 `0.4.0`。尚未推送标签或触发 npm OIDC 发布。

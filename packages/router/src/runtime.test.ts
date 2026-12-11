@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, open, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildCatalog, scanSkills, writeCatalog } from "@skill-hub/core";
+import { buildCatalog, readCatalog, scanSkills, writeCatalog } from "@skill-hub/core";
 import { SkillHubError } from "@skill-hub/shared";
 import { loadHubSkills, skillAudit, skillExplain, skillFetch, skillPaths } from "./hub-service.js";
 import { inspectSkillRead, inspectSkillText, skillFiles, skillList, skillRead } from "./runtime.js";
@@ -55,7 +55,12 @@ describe("Hub runtime progressive reads", () => {
     const { catalogPath, realSkill } = await createRuntimeFixture();
     const options = { name: "runtime-skill", catalogPath };
     const first = await skillRead(options);
-    for (const ifNoneMatch of [first.hash, first.hash.slice(7)]) {
+    for (const ifNoneMatch of [
+      first.hash,
+      first.hash.slice(7),
+      first.hash.toUpperCase(),
+      first.hash.slice(7).toUpperCase(),
+    ]) {
       expect(await skillRead({ ...options, ifNoneMatch })).toMatchObject({
         notModified: true,
         hash: first.hash,
@@ -87,6 +92,28 @@ describe("Hub runtime progressive reads", () => {
     await writeFile(path.join(realSkill, "SKILL.md"), Buffer.from([0]));
     await expect(skillRead({ ...options, ifNoneMatch: first.hash })).rejects.toMatchObject({
       code: "E_PATH",
+    });
+  });
+
+  it("hides archived skills from discovery but returns an archive warning on exact reads", async () => {
+    const { catalogPath } = await createRuntimeFixture();
+    const catalog = await readCatalog(catalogPath);
+    catalog.skills["runtime-skill"]!.provenance = { status: "archived" };
+    await writeCatalog(catalogPath, catalog);
+    const options = { catalogPath, name: "runtime-skill" };
+    expect(await skillList({ catalogPath })).toMatchObject({ total: 0, skills: [] });
+    expect(await skillList({ catalogPath, includeArchived: true })).toMatchObject({ total: 1 });
+    const result = await skillRead(options);
+    expect(result).toMatchObject({ warning: "archived" });
+    expect(result.body).not.toBe("");
+    expect(await skillRead({ ...options, mode: "outline" })).toMatchObject({
+      mode: "outline", warning: "archived",
+    });
+    expect(await skillRead({ ...options, catalog, ifNoneMatch: result.hash })).toMatchObject({
+      notModified: true, warning: "archived",
+    });
+    await expect(skillRead({ ...options, name: "runtiem-skill" })).rejects.toMatchObject({
+      code: "E_NOT_FOUND", details: { suggestions: [] },
     });
   });
 

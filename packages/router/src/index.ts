@@ -41,6 +41,8 @@ export type {
   RouterBundle,
 } from "./factory.js";
 export { inspectSkillRead, skillFiles, skillList, skillRead } from "./runtime.js";
+export { buildSkillOutline as parseSkillOutline, extractSkillSection } from "./outline.js";
+export type { SkillOutline, SkillSection } from "./outline.js";
 export type {
   SkillFilesResult,
   SkillListItem,

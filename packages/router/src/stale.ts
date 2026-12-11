@@ -8,7 +8,7 @@ import {
   resolveHubConfigPaths,
   validateReportName,
 } from "@skill-hub/core";
-import { getDefaultHubHome, SkillHubError } from "@skill-hub/shared";
+import { getDefaultHubHome, hubLayout, resolveAbsolutePath, SkillHubError } from "@skill-hub/shared";
 import { loadHubSkills } from "./hub-service/load.js";
 
 type Report = Awaited<ReturnType<typeof readUsageReport>>;
@@ -37,8 +37,12 @@ export async function skillStale(
     throw new SkillHubError({ code: "E_CONFIG", message: "days 须为 1 到 3650 的整数" });
   }
   const config = resolveHubConfigPaths(await loadHubConfig(options.configPath));
+  const hubHome = getDefaultHubHome();
+  const catalogPath = options.catalogPath
+    ? resolveAbsolutePath(options.catalogPath)
+    : hubLayout(hubHome).catalog;
   const { skills } = await loadHubSkills({
-    catalogPath: options.catalogPath,
+    catalogPath,
     skillsDir: config.canonical_dir,
   });
   const file = process.env.SKILL_HUB_USAGE_LOG;
@@ -89,7 +93,7 @@ export async function skillStale(
     const report = await inspectSourceReport({
       name: skill.name,
       config: { ...config, agents, sources: [] },
-      stateDir: getDefaultHubHome(),
+      stateDir: hubHome,
       recordedPath: skill.path,
     });
     const baseline =

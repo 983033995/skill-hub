@@ -14,7 +14,7 @@ import { observeSearch } from "../usage.js";
 import { loadHubSkills } from "./load.js";
 
 export function skillSearch(options: Parameters<typeof searchSkills>[0]) {
-  return observeSearch(() => searchSkills(options));
+  return observeSearch(() => searchSkills(options), options.query);
 }
 
 async function searchSkills(options: {

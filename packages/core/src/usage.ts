@@ -13,8 +13,8 @@ export interface SkillUsageEvent {
   success: boolean;
   name?: string;
   candidates?: string[];
-  kind?: "body" | "attachment";
-  phase?: "initial" | "continuation";
+  kind?: "body" | "attachment" | "outline" | "section";
+  phase?: "initial" | "continuation" | "revalidate";
   content?: ContextEstimate;
   searchRank?: number;
   searchAgeMs?: number;
@@ -123,6 +123,10 @@ function validEvent(value: unknown): value is SkillUsageEvent {
   )
     return false;
   if (e.name !== undefined && !validName(e.name)) return false;
+  if (e.kind !== undefined && !["body", "attachment", "outline", "section"].includes(e.kind))
+    return false;
+  if (e.phase !== undefined && !["initial", "continuation", "revalidate"].includes(e.phase))
+    return false;
   if (
     e.candidates !== undefined &&
     (!Array.isArray(e.candidates) || !e.candidates.every(validName))
@@ -133,6 +137,8 @@ function validEvent(value: unknown): value is SkillUsageEvent {
     (!e.success ||
       e.operation !== "read" ||
       e.phase !== "initial" ||
+      // v1 logs can contain a rank on an attachment; the report excludes those from adoption.
+      (e.kind !== "body" && e.kind !== "attachment") ||
       (e.searchRank !== undefined && (!isCount(e.searchRank) || e.searchRank < 1)) ||
       (e.searchAgeMs !== undefined && (!isCount(e.searchAgeMs) || e.searchAgeMs > 600000)))
   )
@@ -141,11 +147,12 @@ function validEvent(value: unknown): value is SkillUsageEvent {
   if (e.operation === "search") return Array.isArray(e.candidates);
   return (
     validName(e.name) &&
-    ["body", "attachment"].includes(e.kind!) &&
-    ["initial", "continuation"].includes(e.phase!) &&
+    e.kind !== undefined &&
+    e.phase !== undefined &&
     e.content?.method === "utf8-heuristic-v1" &&
     e.content.estimated === true &&
-    e.content.utf16Chars <= 100000 &&
+    // An outline can inline overlapping core sections, at most six ATX levels deep.
+    e.content.utf16Chars <= (e.kind === "outline" ? 8 * 10 * 1024 * 1024 : 100000) &&
     e.content.codePoints <= e.content.utf16Chars &&
     e.content.utf8Bytes <= e.content.utf16Chars * 3 &&
     e.content.estimatedTokens <= Math.ceil(e.content.utf16Chars * 1.5) &&
@@ -217,6 +224,9 @@ export async function readUsageReport(options: {
       initialBodyReads: number;
       continuationBodyReads: number;
       attachmentReads: number;
+      outlineReads: number;
+      sectionReads: number;
+      revalidations: number;
       errors: number;
       returnedChars: number;
       returnedBytes: number;
@@ -241,6 +251,9 @@ export async function readUsageReport(options: {
         initialBodyReads: 0,
         continuationBodyReads: 0,
         attachmentReads: 0,
+        outlineReads: 0,
+        sectionReads: 0,
+        revalidations: 0,
         errors: 0,
         returnedChars: 0,
         returnedBytes: 0,
@@ -276,7 +289,13 @@ export async function readUsageReport(options: {
     else readCalls++;
     if (!event.success) {
       errors++;
-      if (event.operation === "read" && event.errorCode === "E_NOT_FOUND") adoption.notFound++;
+      if (
+        event.operation === "read" &&
+        event.errorCode === "E_NOT_FOUND" &&
+        (event.kind === undefined || event.kind === "body") &&
+        (event.phase === undefined || event.phase === "initial")
+      )
+        adoption.notFound++;
       if (event.name) row(event.name, event.origin).errors++;
       continue;
     }
@@ -286,7 +305,7 @@ export async function readUsageReport(options: {
       }
       continue;
     }
-    if (event.phase === "initial") {
+    if (event.kind === "body" && event.phase === "initial") {
       if (event.searchRank === undefined) adoption.directReads++;
       else {
         adoption.matchedReads++;
@@ -295,7 +314,10 @@ export async function readUsageReport(options: {
       }
     }
     const entry = row(event.name!, event.origin);
-    if (event.kind === "attachment") entry.attachmentReads++;
+    if (event.phase === "revalidate") entry.revalidations++;
+    else if (event.kind === "outline") entry.outlineReads++;
+    else if (event.kind === "section") entry.sectionReads++;
+    else if (event.kind === "attachment") entry.attachmentReads++;
     else if (event.phase === "continuation") entry.continuationBodyReads++;
     else entry.initialBodyReads++;
     entry.returnedChars += event.content!.utf16Chars;
@@ -325,7 +347,7 @@ export async function readUsageReport(options: {
       estimatedTokens: [...byKey.values()].reduce((sum, s) => sum + s.estimatedReturnedTokens, 0),
     },
     coverage:
-      "Hub service calls only. Adoption counts initial reads with a recorded search rank; directReads includes all unlinked initial reads, including legacy events. A match does not prove a shared session or model use. Missing history is unknown. Returned text excludes envelopes, caches and model billing.",
+      "Hub service calls only. Adoption counts initial SKILL.md body reads with a recorded search rank; directReads counts unlinked initial body reads. A match does not prove a shared session or model use. Missing history is unknown. Returned text excludes envelopes, caches and model billing.",
     skills: [...byKey.values()].sort(
       (a, b) =>
         b.initialBodyReads - a.initialBodyReads ||

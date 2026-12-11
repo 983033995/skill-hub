@@ -45,6 +45,7 @@ export async function skillFetch(options: {
   const read = await skillRead({
     name,
     file: "SKILL.md",
+    mode: "full",
     offset: options.offset,
     // 保持旧接口的默认首段大小；skill_read 本身的默认值为 20_000。
     maxChars: options.maxChars ?? 50_000,

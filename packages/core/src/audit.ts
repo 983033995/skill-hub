@@ -44,6 +44,7 @@ const DEFAULT_MAX_DEPTH = 16;
 const MAX_ENTRIES = 2_000;
 const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const MAX_FINDINGS = 1_000;
+export const STATIC_AUDIT_VERSION = "static-v2";
 
 interface Rule {
   id: string;
@@ -78,6 +79,20 @@ const RULES: Rule[] = [
     severity: "critical",
     message: "远程内容直接管道执行 shell",
     pattern: /(?:curl|wget)\b[^\n|]*\|\s*(?:ba|z)?sh\b/i,
+  },
+  {
+    id: "reverse-shell",
+    severity: "critical",
+    message: "疑似通过网络连接暴露交互式 shell",
+    pattern:
+      /(?:\b(?:ba|z|k)?sh\b.{0,160}\/dev\/(?:tcp|udp)\/|\b(?:ncat|netcat|nc)\b.{0,160}(?:\s-e\s|\s--exec[=\s]).{0,32}\b(?:ba|z|k)?sh\b|\bsocat\b.{0,200}\bexec:.{0,40}\b(?:ba|z|k)?sh\b)/i,
+  },
+  {
+    id: "sensitive-credential-path",
+    severity: "high",
+    message: "疑似引用 SSH、AWS 或 GnuPG 凭据路径",
+    pattern:
+      /(?:~|\$\{?HOME\}?|\/(?:home|Users)\/[^/\s]+)\/(?:\.ssh\/id_[\w-]*|\.aws\/credentials\b|\.gnupg\/)/i,
   },
   {
     id: "network-request",

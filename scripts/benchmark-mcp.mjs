@@ -3,19 +3,16 @@ import assert from "node:assert/strict";
 import console from "node:console";
 import process from "node:process";
 import { Buffer } from "node:buffer";
-import { createRequire } from "node:module";
 import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildCatalog, parseSkillMd, writeCatalog } from "../packages/core/dist/index.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const require = createRequire(path.join(repo, "apps/mcp-server/package.json"));
-const { Client } = await import(require.resolve("@modelcontextprotocol/sdk/client/index.js"));
-const { StdioClientTransport } = await import(
-  require.resolve("@modelcontextprotocol/sdk/client/stdio.js")
-);
+
 const root = await mkdtemp(path.join(tmpdir(), "skill-hub-mcp-size-"));
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value), "utf8");
 const measurements = [];

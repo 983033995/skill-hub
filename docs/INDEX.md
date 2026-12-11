@@ -107,6 +107,7 @@
 | [adr/0014-single-npm-distribution.md](./adr/0014-single-npm-distribution.md) | 保留workspace私有的单包npm命令发行与安装门禁 |
 | [adr/0015-opt-in-eval-capture.md](./adr/0015-opt-in-eval-capture.md) | 独立的本地评测记录、采纳趋势与离线标注 |
 | [adr/0016-outline-read-and-archive-status.md](./adr/0016-outline-read-and-archive-status.md) | 大纲、章节、SHA-256 重验及归档读取契约 |
+| [adr/0017-mcp-skills-extension-sdk-strategy.md](./adr/0017-mcp-skills-extension-sdk-strategy.md) | MCP SDK v2 双时代 stdio 实测、Skills 挂载与发行门禁 |
 | [adr/0008-typesafe-jev-semantic-router.md](./adr/0008-typesafe-jev-semantic-router.md) | Jev 可选语义路由与 BM25 降级 |
 | [adr/0006-managed-skill-lifecycle.md](./adr/0006-managed-skill-lifecycle.md) | 来源锁与完整目录版本管理 |
 | [adr/0000-template.md](./adr/0000-template.md) | 已归档的模板指针 |

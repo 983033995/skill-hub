@@ -1,16 +1,46 @@
 #!/usr/bin/env node
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { SKILL_HUB_VERSION } from "@skill-hub/shared";
-import { createSkillHubMcpServer } from "./server.js";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { loadHubConfig } from "@skill-hub/core";
+import { SKILL_HUB_VERSION, SkillHubError } from "@skill-hub/shared";
+import { buildSkillHubMcpServer, resolveMcpMode } from "./server.js";
+import { createHubSkillsExtension } from "./skills-extension.js";
 export { createSkillHubMcpServer } from "./server.js";
 
 export async function main(): Promise<void> {
+  const mode = resolveMcpMode();
+  const skills = process.env.SKILL_HUB_MCP_SKILLS;
+  if (skills !== undefined && skills !== "on" && skills !== "off") {
+    throw new SkillHubError({
+      code: "E_CONFIG",
+      message: "SKILL_HUB_MCP_SKILLS 必须为 on 或 off",
+    });
+  }
   // 诊断：只写 stderr，避免污染 MCP stdio JSON-RPC
   console.error(`[skill-hub-mcp] starting v${SKILL_HUB_VERSION} pid=${process.pid}`);
-  const server = await createSkillHubMcpServer();
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  console.error("[skill-hub-mcp] stdio transport connected");
+  serveStdio(
+    async ({ era }) => {
+      if (era === "modern" && skills !== "off") {
+        const config = await loadHubConfig();
+        if (skills === "on" || config.mcp_skills?.enabled === true)
+          return buildSkillHubMcpServer({
+            mode,
+            skillsExtension: await createHubSkillsExtension(config),
+          });
+      }
+      return buildSkillHubMcpServer({ mode });
+    },
+    { onerror: (error) => reportError(error) },
+  );
+}
+
+function reportError(error: unknown): void {
+  const message =
+    error instanceof SkillHubError
+      ? error.toDisplayString()
+      : error instanceof Error
+        ? error.message
+        : error;
+  console.error("[skill-hub-mcp]", message);
 }
 
 /** 库侧探测（非 MCP 进程）。 */
@@ -36,7 +66,7 @@ function shouldAutoStart(): boolean {
 
 if (shouldAutoStart()) {
   main().catch((err) => {
-    console.error(err instanceof Error ? (err.stack ?? err.message) : err);
+    reportError(err);
     process.exit(1);
   });
 }

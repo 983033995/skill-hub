@@ -5,6 +5,7 @@
  * 默认 dry-run，真实写入通过 staging + backup + 原子 rename 完成。
  */
 
+import { assertManagedAudit, createManagedAuditGate, inspectManagedPlan } from "./audit-gate.js";
 import {
   configError,
   ensureRoot,
@@ -27,7 +28,7 @@ import {
 import { checkManagedUpdates, listManagedSkills } from "./read-status.js";
 import { sourcesForInstall } from "./source.js";
 import { applyPlan } from "./transaction.js";
-import type { ManageSkillsOptions, ManageSkillsResult } from "./types.js";
+import type { ManageSkillsOptions, ManageSkillsResult, PlannedSkill, SourceSkill } from "./types.js";
 
 export type {
   ManagedAction,
@@ -130,6 +131,15 @@ export async function manageSkills(options: ManageSkillsOptions): Promise<Manage
     }
   }
 
+  const allowAuditRisk = options.allowAuditRisk === true;
+  const gate = options.action === "install" || options.action === "adopt" || options.action === "update"
+    ? createManagedAuditGate(allowAuditRisk) : undefined;
+  const planIncoming = options.action === "adopt" ? planAdopt : planInstall;
+  const inspectIncoming = async (plan: PlannedSkill[]) => {
+    await inspectManagedPlan(plan, gate!);
+    if (!dryRun) assertManagedAudit(plan.map((item) => item.audit!));
+  };
+
   if (dryRun) {
     const lock = await readManagedLock(state.path);
     if (options.action === "update" || options.action === "migrate-source") {
@@ -139,12 +149,14 @@ export async function manageSkills(options: ManageSkillsOptions): Promise<Manage
           ? await planUpdate(requested, lock, canonical.path)
           : await planSourceMigration(options, lock, canonical.path, state.path);
       try {
+        if (gate) await inspectIncoming(update.plan);
         const planToken = updatePlanToken(
           update.plan,
           lock,
           canonical.path,
           state.path,
           options.action,
+          allowAuditRisk,
         );
         checkUpdatePlanToken(options.planToken, planToken);
         return {
@@ -185,10 +197,8 @@ export async function manageSkills(options: ManageSkillsOptions): Promise<Manage
       options.overlayOf,
     );
     try {
-      const plan =
-        options.action === "install"
-          ? await planInstall(sources.skills, lock, canonical.path)
-          : await planAdopt(sources.skills, lock, canonical.path);
+      const plan = await planIncoming(sources.skills, lock, canonical.path);
+      await inspectIncoming(plan);
       return resultFromPlan(
         options.action,
         true,
@@ -196,6 +206,25 @@ export async function manageSkills(options: ManageSkillsOptions): Promise<Manage
         safeChild(state.path, MANAGED_LOCK_FILENAME, "managed lock"),
         plan,
       );
+    } finally {
+      await sources.cleanup();
+    }
+  }
+
+  if (options.action === "install" || options.action === "adopt") {
+    const action = options.action;
+    const sources = await sourcesForInstall(options.source!, options.ref, requested, options.overlayOf);
+    try {
+      const plan = await planIncoming(sources.skills, await readManagedLock(state.path), canonical.path);
+      await inspectIncoming(plan);
+      return await withStateLock(options.stateDir, async (stateRoot) => {
+        const canonicalRoot = await ensureRoot(options.canonicalDir, "canonicalDir");
+        const lock = await readManagedLock(stateRoot);
+        const lockedPlan = await planIncoming(sources.skills, lock, canonicalRoot);
+        const audited = new Map<SourceSkill, PlannedSkill>(plan.map((item) => [item.source, item]));
+        for (const item of lockedPlan) item.audit = audited.get(item.source)!.audit;
+        return applyPlan(action, lockedPlan, lock, canonicalRoot, stateRoot, gate);
+      });
     } finally {
       await sources.cleanup();
     }
@@ -210,16 +239,19 @@ export async function manageSkills(options: ManageSkillsOptions): Promise<Manage
           ? await planUpdate(requested, lock, canonicalRoot)
           : await planSourceMigration(options, lock, canonicalRoot, stateRoot);
       try {
+        if (gate) await inspectManagedPlan(update.plan, gate);
         const planToken = updatePlanToken(
           update.plan,
           lock,
           canonicalRoot,
           stateRoot,
           options.action,
+          allowAuditRisk,
         );
+        if (gate) assertManagedAudit(update.plan.map((item) => item.audit!));
         checkUpdatePlanToken(options.planToken, planToken);
         return {
-          ...(await applyPlan(options.action, update.plan, lock, canonicalRoot, stateRoot, false)),
+          ...(await applyPlan(options.action, update.plan, lock, canonicalRoot, stateRoot, gate)),
           planToken,
         };
       } finally {
@@ -234,22 +266,8 @@ export async function manageSkills(options: ManageSkillsOptions): Promise<Manage
         canonicalRoot,
         stateRoot,
       );
-      return await applyPlan("rollback", [plan], lock, canonicalRoot, stateRoot, false);
+      return await applyPlan("rollback", [plan], lock, canonicalRoot, stateRoot);
     }
-    const sources = await sourcesForInstall(
-      options.source!,
-      options.ref,
-      requested,
-      options.overlayOf,
-    );
-    try {
-      const plan =
-        options.action === "install"
-          ? await planInstall(sources.skills, lock, canonicalRoot)
-          : await planAdopt(sources.skills, lock, canonicalRoot);
-      return await applyPlan(options.action, plan, lock, canonicalRoot, stateRoot, false);
-    } finally {
-      await sources.cleanup();
-    }
+    throw configError("未知 managed 写入操作", { action: options.action });
   });
 }

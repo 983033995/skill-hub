@@ -83,10 +83,11 @@ skill-hub ingest [--sources <dir|source-id>[,<dir|source-id>...]] \
   [--prefer <dir>] \
   [--conflict report|skip] \
   [--dry-run] \
-  [--no-materialize]
+  [--no-materialize] [--allow-audit-risk]
 ```
 
 **行为**：扫描 →（默认）物化到 `~/.skill-hub/skills` → 写 catalog。省略 `--sources` 时使用配置中 enabled 的 `sources`；source id 会保留 scope/provenance。`project/workspace` Skill 可以进入 catalog，但不会默认被全局 `sync` 投影。
+物化和 `--no-materialize` 登记均受 [M3 写入审计门](#m3-写入审计门) 约束。
 **实现状态**：Done（Phase 1 catalog + 验收期 materialize）
 
 ---
@@ -214,6 +215,13 @@ skill-hub restore --from <backup> --apply --yes   # 需明确授权
 
 ## 2. 库 API（TypeScript）
 
+### `@skill-hub/core`：外部锁预览（M3）
+
+`previewExternalLock(options: ExternalLockPreviewOptions): Promise<ExternalLockPreview>` 接收
+`{ format: "vercel-global" | "vercel-local" | "skillshare", canonicalDir, stateDir, cwd?, lockPath? }`。
+`stateDir` 是 `managed-lock.json` 所在目录。另导出 `ExternalLockFormat`、`ExternalLockHash`、
+`ExternalLockPreviewEntry` 和 `ExternalLockPreviewIssue`。结果及路径规则见下文 [外部锁预览](#m3-外部锁预览)。
+
 ### `@skill-hub/router`（Phase 3 扩展）
 
 ```ts
@@ -259,6 +267,31 @@ createExternalRouter // stdin/stdout 协议 + 降级 bm25
 集成步骤：`docs/ops/MCP_INTEGRATION.md`。
 
 **实现状态**：Done（P3-01 + scope/source 只读扩展）
+
+### M3：MCP Skills 扩展（WP3.0 / WP3.1）
+
+[ADR 0017](../adr/0017-mcp-skills-extension-sdk-strategy.md) 选择固定版本
+`@modelcontextprotocol/server@2.5.0` 和 `@modelcontextprotocol/core@2.5.0`，用单一
+`serveStdio(factory)` 区分旧、现代协议；保留 `skill-hub-mcp`、full/runtime 的 11/3 工具和
+`tools: {}` 能力声明，旧协议不宣告扩展。库工厂 `createSkillHubMcpServer({ mode? })` 返回
+无扩展的 v2 低层 `Server`；显式依赖 v1 Server 类型或内部接口的调用方需迁移。
+
+以下为 WP3.1 接线契约，发行前须完成实际 Hub stdio 和安装包验证：
+
+- 仅现代协商可以挂载；默认关闭。`SKILL_HUB_MCP_SKILLS=on` 显式开启，`off` 覆盖配置关闭，
+  未设置则取 `mcp_skills.enabled`（缺省 `false`）。其他值为启动时 `E_CONFIG`。
+- 配置段 `mcp_skills` 可选，字段为 `enabled`、`include`（Skill 名称列表）和
+  `max_list`（默认 20）。开启后宣告 `resources: {}` 及
+  `extensions["io.modelcontextprotocol/skills"]: { directoryRead: true }`。
+- `skills/list` 和可选的 `resources/list` 分页列出精选：优先显式 `include`，其次
+  `mcp-skills` profile，再取近 30 天 usage Top-20，受 `max_list` 限制。
+  `skills/list` 返回 `resultType: "complete"`、`ttlMs: 300000`、`cacheScope: "public"`，
+  包含原样解析的 YAML frontmatter 及逐文件的字节长度和 SHA-256。
+- `skills/get`、`resources/read`、`resources/directory/read` 可精确读取发布资格内的任意条目，
+  包括未被精选的条目。资格要求 canonical 下非归档、L001 合规（目录末段等于
+  frontmatter `name`）、安全可读，并且至多 512 文件、总计至多 16 MiB；不合格逐项排除。
+  文件提供原始字节对应的无损 UTF-8 文本或 base64，长度与摘要匹配。目录可分页，不允许越界。
+  扩展不执行 Skill，不改 Hub 或追加 usage。
 
 ---
 
@@ -331,7 +364,7 @@ Jev 路由只提交 Skill 元数据；未配置或不可用时保留 BM25 主链
 | `E_CONFIG`    | 配置无效          | 3          |
 | `E_PATH`      | 路径不存在/无权限 | 3          |
 | `E_PARSE`     | SKILL.md 解析失败 | 1          |
-| `E_CONFLICT`  | 同名冲突需人工    | 2          |
+| `E_CONFLICT`  | 同名、写入计划或审计冲突 | 2          |
 | `E_INDEX`     | 索引缺失/损坏     | 1          |
 | `E_SYNC`      | 分发失败          | 1          |
 | `E_BACKUP`    | 备份失败          | 1          |
@@ -347,19 +380,25 @@ v0.x 允许破坏性调整；1.0 起走 semver。MCP 增工具 MINOR；改语义
 ## 7. Phase 5 — Hub 安装生命周期（2026-09-05）
 
 ```bash
-skill-hub install <local-path|owner/repo|https://github.com/owner/repo> [--skill name,...] [--ref main] [--overlay-of base-name] [--apply --yes]
-skill-hub adopt <source> [--skill name,...] [--ref main] [--overlay-of base-name] [--apply --yes]
-skill-hub update [name,...] [--plan-token token --apply --yes]
-skill-hub migrate-source <name> --source <local-path|owner/repo|https://github.com/owner/repo> [--ref ref] [--plan-token token --apply --yes]
+skill-hub install <source> [--skill name,...] [--ref main] [--overlay-of base-name] [--allow-audit-risk] [--apply --yes]
+skill-hub adopt <source> [--skill name,...] [--ref main] [--overlay-of base-name] [--allow-audit-risk] [--apply --yes]
+skill-hub update [name,...] [--allow-audit-risk] [--plan-token token --apply --yes]
+skill-hub migrate-source <name> --source <source> [--ref ref] [--plan-token token --apply --yes]
 skill-hub check-updates [name,...] [--json]
 skill-hub rollback <name> --from <managed-backup-skill-path> [--dry-run | --apply --yes]
 skill-hub list [name,...]
+skill-hub import-preview [--from vercel-skills|skillshare] [--file <path>] [--json]
 skill-hub source-report <name> [--catalog /absolute/catalog.json] [--json]
 skill-hub takeover [--include-plugins] [--out report.json]
 ```
 
 - install/update/adopt 默认 dry-run；同时带 `--dry-run --apply` 时 dry-run 优先。写 Hub 必须 `--apply --yes`，update 还必须提供预览返回的 `--plan-token`。不写 Agent 目录。
-- install 支持本地单 Skill/集合、GitHub owner/repo 或无凭据 HTTPS URL。使用 `./relative/path` 消除与 owner/repo 简写的歧义；不支持任意 Git host、URL tree 子路径、SSH URL 或归档包。用 `--skill` 选择技能，`--ref` 指定 Git ref（默认 HEAD）；锁记录实际 commit。
+- `<source>` 支持本地单 Skill/集合、`owner/repo`、无凭据 GitHub HTTPS 仓库 URL、
+  `github:owner/repo[/subpath]`。GitHub 子路径必须使用显式语法；拒绝空段、`.`、
+  `..`、`.git` 和经过符号链接的子路径。不带前缀的多级相对路径保持本地语义，
+  即使缺失也直接报 `E_PATH`，不联网。两段本地路径用 `./` 消除与 `owner/repo` 的歧义。
+  不支持任意 Git host、URL tree 子路径、SSH URL 或归档包。用 `--skill` 选择技能，
+  `--ref` 指定 Git ref（默认 HEAD）；锁记录实际 commit。
 - `--overlay-of <base-name>` 可在 install/adopt 单个 fork 时记录逻辑基底；base 必须已在 catalog 中且路径存在。若来源扫描出多个 Skill，必须用 `--skill` 精确选择一个。fork 必须使用不同的 Skill 名称；overlay 关系保存在 managed lock 与 provenance 中，update/rollback 会保留。它只记录关系，不合并文件、不改同名冲突策略；改变已锁定 fork 的 base 需要显式迁移，不能通过 update 改写。base 后续改名/移除不会自动更新 fork，目前没有 dangling-base 扫描。
 - install/adopt 的 GitHub `--ref` 可接受完整 commit SHA；隔离临时 Hub 上以 GitHub `pdf` Skill dry-run 验证，返回的 `provenance.revision` 与指定 SHA 相同。需要复现时优先使用完整 SHA，不使用会移动的分支名或 `HEAD`；锁同时记录 `ref`、解析后的 `commit`、`subpath` 和完整目录 `treeHash`。字段迁移、adopt 限制及 rollback 边界见 [统一管理手册](../ops/UNIFIED_SKILL_MANAGEMENT.md#来源锁迁移与固定-git-版本)。
 - adopt 只允许已有 canonical 实体目录与来源全目录内容完全相同；用于旧 ingest Skill 的上游绑定。不同来源已绑定条目不能被静默重绑。
@@ -383,6 +422,38 @@ skill-hub takeover [--include-plugins] [--out report.json]
 - `source-report <name>` 只读、默认且始终不联网，不写 usage。分别报告 catalog/实际 runtime 可读性、已启用 Agent 和显式来源的同名直属路径、受管锁和本地修改，以及处理建议。外部根链接仅核对同名普通 SKILL.md（≤1 MiB），不遍历其附件。`copies.conflict=true` 有实际正文或完整目录差异，`null` 表示证据不足；正文相同不证明附件相同。它不扫描全部嵌套路径，需全量盘点用 takeover。Git 来源未核实显示 unknown 而非最新；本地缺失来源应先核对迁移依据。操作失败或部分诊断可能退出 3；读取结果不授权更新或覆盖。
 - takeover 输出 summary、roots、skills（ready/import/conflict/blocked）、external、issues。只读取配置的 canonical/agents/sources；include-plugins 额外读取已知 Codex/Claude 缓存及 Codex .system。external 不进入独立 Skill 冲突合并。
 - Git dry-run 可克隆临时目录并清理；不写 Hub/canonical/Agent。Git 不执行仓库 scripts/hooks，不使用全局 Git 配置或继承 GIT_* 路径配置；本轮网络能力面向公开 GitHub。
+
+### M3 写入审计门
+
+- install、adopt、update、ingest 在发布前审计完整目标树。写入因审计阻断时退出 2；
+  JSON 为 `E_CONFLICT`，`details.reason="audit_blocked"`，并报告
+  `complete`、`canOverride`、风险计数和阻断项。managed 预览保留计划及逐项
+  `audit`，有阻断项也退出 2。
+- `--allow-audit-risk` 只允许接受完整审计中的 high/critical 发现。
+  审计未完成或发布前核验变化不能放行；实际写入后，`history.jsonl` 的
+  `detail.auditOverride` 记录树哈希、审计摘要、计数及规则 ID。该选项不替代写入确认；
+  check-updates、list、migrate-source、rollback 拒绝该选项。
+- update token 升为 `skill-hub-update-plan-v2`，在已有字段基础上绑定逐项
+  `auditDigest` 和 `allowAuditRisk`。旧 v1 token 须重做预览；接受风险时预览与应用都要
+  带 `--allow-audit-risk`。migrate-source token 仍为 v1。
+- 外置扫描缺省关闭，必须同时设置 `SKILL_HUB_EXTERNAL_SCANNER=agent-scan` 和
+  `SKILL_HUB_EXTERNAL_SCANNER_ALLOW_UPLOAD=1`。本地静态审计仍运行；外置扫描仅在本地
+  审计完整时进行。缺少受支持版本 `snyk-agent-scan@0.7.4`、超时、目标清单或回执不完整均
+  阻断写入，不能用接受风险放行。配置与数据边界见 [统一管理手册](../ops/UNIFIED_SKILL_MANAGEMENT.md)。
+
+### M3 外部锁预览
+
+`import-preview` 只读外部锁、配置对应的 canonical 路径和 Hub home 下的 `managed-lock.json`。
+默认 `--from vercel-skills` 读取 Vercel 全局锁（v2/v3）：有 `XDG_STATE_HOME` 则取
+`$XDG_STATE_HOME/skills/.skill-lock.json`，否则取 `~/.agents/.skill-lock.json`。
+用 `--file ./skills-lock.json` 选择 Vercel 项目锁（v2，按文件名识别）；其他 Vercel 自定义文件名按全局锁解析。
+`--from skillshare` 默认读当前目录的 `.metadata.json`（v1），也可提供 `--file`。
+未识别的来源或缺失参数值报 `E_CONFIG`。
+
+`--json` 输出 `format`、`lockPath`、`version`、`entries`、`issues`、`summary`。
+报告中缺文件、坏锁或不支持版本通过 `issues` 返回；退出 0 表示产出报告，须查看诊断。
+逐项区分 canonical 是否存在、是否已绑定来源、能否映射上游及建议的 dry-run 命令；
+外部摘要保留原类型，不能当作 Hub `treeHash`。预览不下载、不联网、不执行建议、不写磁盘。
 
 ### 既有行为修正
 

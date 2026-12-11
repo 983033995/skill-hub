@@ -1,18 +1,22 @@
 import { lstat } from "node:fs/promises";
 import {
   appendHistoryBatch,
+  assertManagedAudit,
   createEmptyCatalog,
+  createManagedAuditGate,
   detectConflicts,
   hashSkillTree,
   isArchivedSkill,
   materializeToCanonical,
   readCatalog,
+  recheckAuditedTree,
   scanSkills,
   sourceMappingToProvenance,
   updateCatalog,
   upsertSkills,
   type SkillMeta,
   type Catalog,
+  type ManagedAuditSummary,
 } from "@skill-hub/core";
 import {
   getDefaultHubHome,
@@ -33,6 +37,7 @@ export async function runIngest(options: {
   /** 复制 skill 正文到 ~/.skill-hub/skills（Canonical），默认 true */
   materialize: boolean;
   forceMaterialize?: boolean;
+  allowAuditRisk?: boolean;
   canonicalDir?: string;
   backupDir?: string;
   /** 可选配置 source；传入后 --sources 可使用 source id。 */
@@ -131,13 +136,21 @@ export async function runIngest(options: {
   let catalogSkills: SkillMeta[] = selected;
   let skippedUpsert: string[] = [];
   let updated: string[] = [];
+  let audit: ManagedAuditSummary[] = [];
+  const recheckCatalogTargets = async (skills: SkillMeta[]) => {
+    const byName = new Map(audit.map((item) => [item.name, item]));
+    for (const skill of skills) await recheckAuditedTree(skill.path, byName.get(skill.name)!);
+  };
 
   if (options.materialize) {
     const mat = await materializeToCanonical(selected, canonicalDir, {
       force: options.forceMaterialize === true,
       dryRun: options.dryRun,
       backupDir: options.backupDir,
+      expectedTreeHashes: trees,
+      allowAuditRisk: options.allowAuditRisk,
     });
+    audit = mat.audit;
     materializeSummary = { copied: mat.copied, skipped: mat.skipped, failed: mat.failed };
     catalogSkills = mat.skills;
     const upserted = upsertSkills(catalog, catalogSkills, { skipOnHashConflict: false });
@@ -148,8 +161,9 @@ export async function runIngest(options: {
       ...mat.skipped.filter((s) => s.reason.includes("冲突")).map((s) => s.name),
     ];
     if (!options.dryRun && updated.length) {
-      const result = await updateCatalog(catalogPath, (current) => {
+      const result = await updateCatalog(catalogPath, async (current) => {
         previousCatalog = current;
+        await recheckCatalogTargets(catalogSkills);
         const upserted = upsertSkills(current, catalogSkills);
         updated = upserted.updated;
         return upserted.catalog;
@@ -157,20 +171,29 @@ export async function runIngest(options: {
       catalog = result.catalog;
     }
   } else {
-    const upserted = upsertSkills(catalog, selected, {
+    const gate = createManagedAuditGate(options.allowAuditRisk);
+    for (const skill of selected) {
+      audit.push(await gate.inspect({ name: skill.name, path: skill.path, treeHash: trees.get(skill.path) }));
+    }
+    if (!options.dryRun) assertManagedAudit(audit);
+    const eligible = new Set(audit.filter((item) => !item.blocked).map((item) => item.name));
+    catalogSkills = selected.filter((skill) => eligible.has(skill.name));
+    const upserted = upsertSkills(catalog, catalogSkills, {
       skipOnHashConflict: !options.prefer || options.conflictMode === "skip",
     });
     catalog = upserted.catalog;
     updated = upserted.updated;
     skippedUpsert = [...unresolved, ...upserted.skipped];
     if (!options.dryRun && updated.length) {
-      const result = await updateCatalog(catalogPath, (current) => {
+      const result = await updateCatalog(catalogPath, async (current) => {
         previousCatalog = current;
-        const upserted = upsertSkills(current, selected, {
+        const upserted = upsertSkills(current, catalogSkills, {
           skipOnHashConflict: !options.prefer || options.conflictMode === "skip",
         });
         updated = upserted.updated;
         skippedUpsert = [...unresolved, ...upserted.skipped];
+        const registering = new Set(updated);
+        await recheckCatalogTargets(catalogSkills.filter((skill) => registering.has(skill.name)));
         return upserted.catalog;
       });
       catalog = result.catalog;
@@ -180,6 +203,7 @@ export async function runIngest(options: {
 
   if (!options.dryRun && updated.length > 0) {
     const now = new Date().toISOString();
+    const overrides = new Map(audit.map((item) => [item.name, item.auditOverride]));
     await appendHistoryBatch(
       layout.history,
       updated.flatMap((name) => {
@@ -199,7 +223,7 @@ export async function runIngest(options: {
             source: next.source ?? next.provenance?.sourceRef,
             provenance: next.provenance,
             path: next.path,
-            detail: { catalogPath, materialize: options.materialize },
+            detail: { catalogPath, materialize: options.materialize, auditOverride: overrides.get(name) },
           } as const,
         ];
       }),
@@ -217,6 +241,7 @@ export async function runIngest(options: {
     skipped: skippedUpsert,
     conflicts,
     materialize: materializeSummary,
+    audit,
     catalogPath,
     catalogSkillCount: Object.keys(preview.skills).length,
     canonicalDir,
@@ -236,6 +261,9 @@ export async function runIngest(options: {
       `  updated:   ${result.updated}`,
       `  skipped:   ${result.skipped.length}`,
       `  conflicts: ${result.conflicts.length}`,
+      ...audit.filter((item) => item.blocked || item.auditOverride).map((item) =>
+        `  audit ${item.name}: ${item.blocked ? "blocked" : "accepted"} (complete=${item.complete}, high=${item.summary.high}, critical=${item.summary.critical})`,
+      ),
       `  catalog:   ${catalogPath} (${result.catalogSkillCount} skills)`,
       materializeSummary
         ? `  materialize: copied=${materializeSummary.copied.length} skipped=${materializeSummary.skipped.length} failed=${materializeSummary.failed.length}`
@@ -257,5 +285,5 @@ export async function runIngest(options: {
   }
 
   if (materializeSummary && materializeSummary.failed.length > 0) return 3;
-  return skippedUpsert.length > 0 ? 2 : 0;
+  return skippedUpsert.length > 0 || audit.some((item) => item.blocked) ? 2 : 0;
 }

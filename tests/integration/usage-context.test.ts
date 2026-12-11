@@ -20,8 +20,8 @@ import {
   skillContextCost,
   withUsageScope,
 } from "@skill-hub/router";
-import { Client } from "../../apps/mcp-server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
-import { InMemoryTransport } from "../../apps/mcp-server/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 const roots: string[] = [];
 const exec = promisify(execFile);

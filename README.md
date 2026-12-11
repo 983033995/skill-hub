@@ -15,7 +15,7 @@
 
 Skill Hub is a local program for managing Agent Skills: directories with a `SKILL.md` and optional scripts, references, or assets. It gives you one place to track Skill sources and versions, inspect what exists across configured agent directories, and offer selected Skills through MCP when a task needs them.
 
-**Version 0.3.0 is prepared for npm via GitHub Actions OIDC (latest published on npm: 0.2.3).** No source checkout or build is needed. [npm package guide →](docs/ops/NPM_PACKAGE_README.md)
+**Version 0.4.0 is prepared for npm via GitHub Actions OIDC after merging to `main` and pushing the `v0.4.0` tag (latest published on npm: 0.2.3).** No source checkout or build is needed. [npm package guide →](docs/ops/NPM_PACKAGE_README.md)
 
 ## The problem it addresses
 
@@ -29,10 +29,10 @@ Skill Hub addresses this with a canonical library, source locks, read-only inven
 The npm package distributes the Skill Hub program. It does not install Skill content, import existing directories, or take over host settings. You need **Node.js 20+**; Git is needed for GitHub-backed Skill sources.
 
 ```bash
-npm install --global @zhangheteng/skill-hub@0.3.0
+npm install --global @zhangheteng/skill-hub@0.4.0
 skill-hub version
 # Or run a pinned version without a global install:
-npx --yes @zhangheteng/skill-hub@0.3.0 version
+npx --yes @zhangheteng/skill-hub@0.4.0 version
 ```
 
 If you already have a Hub, the program install does not migrate it. Continue using that store; do not run `skill-hub init --force` over it. For a new store only, run `skill-hub init`.
@@ -57,9 +57,9 @@ Configure each MCP-capable agent to start the local `skill-hub-mcp` command and 
 
 ```bash
 # Fixed-version stdio server; usable by an MCP host's command/args configuration.
-npx --yes --package=@zhangheteng/skill-hub@0.3.0 -- skill-hub-mcp
+npx --yes --package=@zhangheteng/skill-hub@0.4.0 -- skill-hub-mcp
 # Equivalent npm exec form:
-npm exec --yes --package=@zhangheteng/skill-hub@0.3.0 -- skill-hub-mcp
+npm exec --yes --package=@zhangheteng/skill-hub@0.4.0 -- skill-hub-mcp
 ```
 
 MCP connection does not remove native Skills, edit agent settings, or disable native Skill discovery. Configure each host explicitly. For an isolated OpenCode launch with its own Hub profile, use the optional `skill-hub-opencode` command; it does not replace the ordinary `opencode` command. See [OpenCode through Skill Hub](docs/ops/OPENCODE_HUB.md).

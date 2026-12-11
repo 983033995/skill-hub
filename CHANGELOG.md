@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.0] - 2026-12-11
+
+### M3 — MCP Skills Extension, Pre-Install Audit Gate & Source Compatibility
+
+- **WP3.0 — MCP SDK v2 Strategy (ADR 0017)**: Add reproducible `scripts/spike-mcp-sdk-v2.mjs` verifying protocol negotiation across `2024-11-05`, `2025-06-18`, `2025-11-25`, and `2026-07-28`, and adopt a single v2 `serveStdio(factory)` entry while preserving legacy tool contracts and `createSkillHubMcpServer({ mode? })`.
+- **WP3.1 — `io.modelcontextprotocol/skills` Extension**: Migrate `@skill-hub/mcp-server` to `@modelcontextprotocol/server@2.5.0` and `@modelcontextprotocol/core@2.5.0`; add opt-in `SKILL_HUB_MCP_SKILLS=on|off` (default off, modern era only) and `mcp_skills` config (`enabled`, `include`, `max_list`) exposing curated `skills/list` metadata alongside full eligible canonical access for `skills/get`, `resources/read`, and `resources/directory/read` via a dedicated raw-byte reader (512 entries / 16 MiB per-skill caps, exact `size` and `sha256:` parity, no `archived` or traversal access).
+- **WP3.2 — Pre-Install Audit Gate**: Enforce static security audit gates before `install`, `adopt`, `update`, `materializeToCanonical`, and `ingest --no-materialize`, blocking `high`/`critical` findings and incomplete scans with `E_CONFLICT` (`details.reason="audit_blocked"`, exit code `2`), upgrading `update` plan tokens to `skill-hub-update-plan-v2` bound to audit digests and `--allow-audit-risk`, recording audit overrides in `history.jsonl`, and adding an opt-in, dual-gated, fail-closed `snyk-agent-scan` adapter (`SKILL_HUB_EXTERNAL_SCANNER=agent-scan` + `SKILL_HUB_EXTERNAL_SCANNER_ALLOW_UPLOAD=1`).
+- **WP3.3 — Source Syntax & External Lock Preview**: Support explicit `github:owner/repo[/subpath]` source syntax without treating missing multilevel local paths as GitHub repositories, export `previewExternalLock`, and add read-only `skill-hub import-preview --from vercel-skills|skillshare [--file <path>]` for Vercel global/project locks and Skillshare `.metadata.json` v1 with zero disk writes or network calls.
+
 ## [0.3.0] - 2026-12-11
 
 ### M2 — Progressive Outline Reads, Lint, Archive Lifecycle & Eval Capture

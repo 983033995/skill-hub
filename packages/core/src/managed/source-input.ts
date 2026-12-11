@@ -5,6 +5,7 @@ interface ParsedSourceInput {
   type: ManagedSourceType;
   path?: string;
   url?: string;
+  subpath?: string;
 }
 
 export function validateGitRef(ref: string): string {
@@ -67,11 +68,30 @@ function normalizeGithubShorthand(raw: string): string | null {
   return `https://github.com/${parts[0]}/${parts[1]}.git`;
 }
 
+export function assertGithubSubpath(subpath: string): void {
+  if (
+    /[\p{Cc}\\]/u.test(subpath) ||
+    subpath.split("/").some((part) => !part || [".", "..", ".git"].includes(part.toLowerCase()))
+  ) {
+    throw pathError("GitHub 子路径必须由安全的非空路径段组成");
+  }
+}
+
 export function parseSourceInput(raw: string): ParsedSourceInput {
   if (typeof raw !== "string" || !raw.trim()) {
     throw configError("install/adopt 需要 source");
   }
   const source = raw.trim();
+  if (source.startsWith("github:")) {
+    if (/\p{Cc}/u.test(raw)) throw pathError("GitHub 来源不能包含控制字符");
+    const [owner, repo, ...segments] = raw.trimStart().slice("github:".length).split("/");
+    const url = normalizeGithubShorthand(`${owner}/${repo ?? ""}`);
+    if (!url) throw pathError("GitHub 来源必须使用 github:owner/repo[/subpath]");
+    if (segments.length === 0) return { type: "github", url };
+    const subpath = segments.join("/");
+    assertGithubSubpath(subpath);
+    return { type: "github", url, subpath };
+  }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(source)) {
     const url = normalizeGithubUrl(source);
     if (!url) throw pathError("Git 来源 URL 无效", { source });

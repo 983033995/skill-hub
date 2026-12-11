@@ -2,18 +2,15 @@
 import process from "node:process";
 import console from "node:console";
 /** Read-only full catalog acceptance against the built stdio MCP server. No bodies in reports. */
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const require = createRequire(path.join(repo, "apps/mcp-server/package.json"));
-const { Client } = await import(require.resolve("@modelcontextprotocol/sdk/client/index.js"));
-const { StdioClientTransport } = await import(
-  require.resolve("@modelcontextprotocol/sdk/client/stdio.js")
-);
+
 const client = new Client({ name: "hub-full-read-acceptance", version: "1" });
 const transport = new StdioClientTransport({
   command: process.execPath,

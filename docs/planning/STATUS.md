@@ -1,6 +1,6 @@
 # Current status
 
-Updated: 2026-12-11 · Version: 0.3.0 prepared for npm via GitHub Actions OIDC
+Updated: 2026-12-11 · Version: 0.4.0 prepared for npm via GitHub Actions OIDC
 
 The [2026-10-26 completion review](COMPLETION_REVIEW_20261026.md) records the source/test/documentation audit and remaining acceptance gaps.
 
@@ -23,6 +23,26 @@ This page is the current overview. Older Phase documents record development hist
 - Strict `yaml` frontmatter parsing (`strictYaml` indicator), `skill-hub lint` (L001–L008), `skill-hub stale`, and full-pipeline `archived` Skill lifecycle (`archive` / `unarchive` with catalog lock + `planToken`, preserving disk directories).
 - Progressive `skill_read` / CLI `read` `mode=outline`, section-scoped `section` paging, `if_none_match` revalidation, opt-in `SKILL_HUB_READ_POLICY=auto-outline` (off by default), and `usage` adoption tracking (`--adoption`, opt-in `SKILL_HUB_EVAL_CAPTURE`, ADR 0015/0016).
 - Read-only Web `/api/lint`, `/api/stale`, `?includeArchived=1`, `adoption` overview, and entry-level non-GET `405` guard.
+
+## M3 — 0.4.0 prepared for npm via GitHub Actions OIDC
+
+- WP3.0: [ADR 0017](../adr/0017-mcp-skills-extension-sdk-strategy.md) records the SDK v2 decision,
+  the four-date stdio probe and the package acceptance gates.
+- WP3.1: `@skill-hub/mcp-server` is migrated to `@modelcontextprotocol/server@2.5.0` +
+  `@modelcontextprotocol/core@2.5.0` with single `serveStdio` era routing, `SKILL_HUB_MCP_SKILLS=on|off`
+  and optional `mcp_skills`. The read-only `io.modelcontextprotocol/skills` extension is off by default
+  and modern only (`2026-07-28`); discovery lists a curated subset while exact reads cover the full
+  eligible canonical set via raw byte reads and verified in `pnpm test` and `pnpm check:npm`. Desktop
+  host rendering remains separately pending.
+- WP3.2: install, adopt, update and ingest now have an audit gate. Blocked writes return
+  `E_CONFLICT` with `details.reason="audit_blocked"`. Complete high-risk findings require explicit
+  `--allow-audit-risk` and leave a history receipt; incomplete scans always block.
+  Update token v2 binds the audit and acceptance setting. External scanning requires both explicit
+  scanner selection and upload consent.
+- WP3.3: `github:owner/repo[/subpath]` identifies a GitHub directory without reinterpreting a
+  missing multilevel local path as Git. The public `previewExternalLock` API and `import-preview`
+  report Vercel Skills and Skillshare locks offline without importing content or writing disk.
+  See the [CLI and MCP API](../architecture/API.md) and [operation guide](../ops/UNIFIED_SKILL_MANAGEMENT.md).
 
 ## Host verification recorded before publication
 

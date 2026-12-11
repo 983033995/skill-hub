@@ -3,9 +3,11 @@
  */
 
 import { readFile } from "node:fs/promises";
+import { parse } from "yaml";
 import {
   type AgentMapping,
   type HubConfig,
+  type McpSkillsConfig,
   type PrivacyConfig,
   type RouterConfig,
   type RouterEngineId,
@@ -124,6 +126,7 @@ export function parseHubConfigYaml(raw: string): HubConfig {
   let currentSource: Partial<SkillSourceMapping> | null = null;
   const agents: AgentMapping[] = [];
   const sources: SkillSourceMapping[] = [];
+  let mcpSkills: McpSkillsConfig | undefined;
 
   const flushAgent = () => {
     if (currentAgent?.id && currentAgent.skills_dir) {
@@ -155,7 +158,8 @@ export function parseHubConfigYaml(raw: string): HubConfig {
     currentSource = null;
   };
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
     if (!line.trim() || line.trim().startsWith("#")) continue;
 
     // 顶层 key: value
@@ -164,6 +168,15 @@ export function parseHubConfigYaml(raw: string): HubConfig {
       flushAgent();
       flushSource();
       const key = top[1]!;
+      if (key === "mcp_skills") {
+        if (mcpSkills) throw mcpSkillsConfigError("配置段重复");
+        let end = i + 1;
+        while (end < lines.length && /^(?:\s|#|$)/.test(lines[end]!)) end++;
+        mcpSkills = parseMcpSkillsConfig(lines.slice(i, end).join("\n"));
+        i = end - 1;
+        section = null;
+        continue;
+      }
       const val = top[2]!.trim();
       if (
         val === "" ||
@@ -268,6 +281,7 @@ export function parseHubConfigYaml(raw: string): HubConfig {
     backup_dir: String(root.backup_dir ?? base.backup_dir),
     agents: agents.length > 0 ? agents : base.agents,
     sources: sources.length > 0 ? sources : (base.sources ?? []),
+    ...(mcpSkills ? { mcp_skills: mcpSkills } : {}),
     router: {
       top_k: Number(routerBag.top_k ?? base.router.top_k) || 5,
       engine,
@@ -285,6 +299,40 @@ export function parseHubConfigYaml(raw: string): HubConfig {
       telemetry:
         privacyBag.telemetry === undefined ? base.privacy.telemetry : Boolean(privacyBag.telemetry),
     },
+  };
+}
+
+function mcpSkillsConfigError(message: string, cause?: unknown): SkillHubError {
+  return new SkillHubError({ code: "E_CONFIG", message: `mcp_skills: ${message}`, cause });
+}
+
+function parseMcpSkillsConfig(raw: string): McpSkillsConfig {
+  let bag: unknown;
+  try {
+    bag = parse(raw, { maxAliasCount: 0 }).mcp_skills;
+  } catch (error) {
+    throw mcpSkillsConfigError("无效 YAML", error);
+  }
+  if (bag === null) return { enabled: false };
+  if (!bag || typeof bag !== "object" || Array.isArray(bag))
+    throw mcpSkillsConfigError("必须为映射");
+  const { enabled, include, max_list } = bag as Record<string, unknown>;
+  if (enabled !== undefined && typeof enabled !== "boolean")
+    throw mcpSkillsConfigError("enabled 必须为布尔值");
+  if (
+    include !== undefined &&
+    (!Array.isArray(include) || include.some((item) => typeof item !== "string" || !item.trim()))
+  )
+    throw mcpSkillsConfigError("include 必须为 Skill 名称数组");
+  if (
+    max_list !== undefined &&
+    (typeof max_list !== "number" || !Number.isSafeInteger(max_list) || max_list < 1)
+  )
+    throw mcpSkillsConfigError("max_list 必须为正整数");
+  return {
+    enabled: enabled ?? false,
+    ...(include !== undefined ? { include } : {}),
+    ...(max_list !== undefined ? { max_list } : {}),
   };
 }
 

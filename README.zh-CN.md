@@ -15,7 +15,7 @@
 
 Skill Hub 是本地运行的 Agent Skill 管理程序。它管理包含 `SKILL.md` 及可选脚本、参考资料或素材的目录，帮助你统一记录来源与版本、盘点各 Agent 路径中的 Skill，并在任务需要时通过 MCP 提供选中的 Skill。
 
-**0.3.0 已准备就绪待打 tag 通过 GitHub Actions OIDC 发布（当前 npm 最新已发布版本为 0.2.3）。** 无需克隆源码或编译。[npm 包说明 →](docs/ops/NPM_PACKAGE_README.md)
+**0.4.0 已准备就绪待合入 main 后打 v0.4.0 tag 通过 GitHub Actions OIDC 发布（当前 npm 最新已发布版本为 0.2.3）。** 无需克隆源码或编译。[npm 包说明 →](docs/ops/NPM_PACKAGE_README.md)
 
 ## 它解决什么问题
 
@@ -29,10 +29,10 @@ Skill Hub 用统一的 canonical 库、来源锁、只读 inventory 和更新检
 npm 包分发的是 Skill Hub 程序，不会替你安装 Skill 内容、导入现有目录或接管宿主设置。需要 **Node.js 20+**；使用 GitHub 来源安装 Skill 时还需要 Git。
 
 ```bash
-npm install --global @zhangheteng/skill-hub@0.3.0
+npm install --global @zhangheteng/skill-hub@0.4.0
 skill-hub version
 # 不全局安装，运行固定版本：
-npx --yes @zhangheteng/skill-hub@0.3.0 version
+npx --yes @zhangheteng/skill-hub@0.4.0 version
 ```
 
 如果你已经有 Hub，安装程序不会迁移它，继续使用现有目录即可；不要对现有 Hub 执行 `skill-hub init --force`。只有新建 Hub 时才运行 `skill-hub init`。
@@ -57,9 +57,9 @@ skill-hub audit
 
 ```bash
 # 固定版本 stdio 服务，可作为 MCP 宿主配置中的 command/args。
-npx --yes --package=@zhangheteng/skill-hub@0.3.0 -- skill-hub-mcp
+npx --yes --package=@zhangheteng/skill-hub@0.4.0 -- skill-hub-mcp
 # 等价的 npm exec 写法：
-npm exec --yes --package=@zhangheteng/skill-hub@0.3.0 -- skill-hub-mcp
+npm exec --yes --package=@zhangheteng/skill-hub@0.4.0 -- skill-hub-mcp
 ```
 
 连接 MCP 不会删除原生 Skill、编辑 Agent 设置或关闭宿主的原生发现。各宿主需要分别显式配置。需要隔离式 OpenCode 启动时，可选用 `skill-hub-opencode`；它不会替换普通的 `opencode` 命令。见 [OpenCode 接入](docs/ops/OPENCODE_HUB.md)。

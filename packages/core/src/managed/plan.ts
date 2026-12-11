@@ -169,11 +169,13 @@ export function updatePlanToken(
   canonicalRoot: string,
   stateRoot: string,
   action: "update" | "migrate-source" = "update",
+  allowAuditRisk = false,
 ): string {
   const payload = {
-    contract: action === "update" ? "skill-hub-update-plan-v1" : "skill-hub-migrate-source-plan-v1",
+    contract: action === "update" ? "skill-hub-update-plan-v2" : "skill-hub-migrate-source-plan-v1",
     canonicalRoot,
     stateRoot,
+    ...(action === "update" ? { allowAuditRisk: allowAuditRisk === true } : {}),
     items: [...plan]
       .sort((a, b) => (a.source.name < b.source.name ? -1 : a.source.name > b.source.name ? 1 : 0))
       .map((entry) => ({
@@ -183,6 +185,7 @@ export function updatePlanToken(
         previousSource: sourceIdentity(currentLock.skills[entry.source.name]!),
         currentTreeHash: entry.existing!.treeHash,
         nextSource: sourceIdentity(entry.source.lock),
+        ...(action === "update" ? { auditDigest: entry.audit!.auditDigest } : {}),
       })),
   };
   return `sha256:${createHash("sha256").update(JSON.stringify(payload)).digest("hex")}`;
@@ -509,7 +512,10 @@ export async function resultFromPlan(
     items: plan.map((entry) => ({
       name: entry.source.name,
       action: action === "rollback" ? "rollback" : entry.operation,
-      status: dryRun ? "planned" : entry.operation === "noop" ? "unchanged" : "applied",
+      status: dryRun ? entry.audit?.blocked ? "blocked" : "planned"
+        : entry.operation === "noop" ? "unchanged" : "applied",
+      ...(entry.audit ? { audit: entry.audit } : {}),
+      ...(!dryRun && entry.audit?.auditOverride ? { auditOverride: entry.audit.auditOverride } : {}),
       source: sourceLabel(entry.source.lock),
       sourceTreeHash: entry.source.lock.treeHash,
       currentTreeHash: entry.existing?.treeHash,

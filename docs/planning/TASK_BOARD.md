@@ -13,6 +13,7 @@
 
 ## 当前焦点
 
+- M3（v0.4.0，未发布）：WP3.0 SDK 选型及探针已记录；Wave 2 正在收口 MCP Skills、审计门和外部锁预览 CLI。
 - M1（PR #21，`f920f71`）已合入 `main`：WP1.1 静态审计逐项隔离、WP1.2 相近名提示、WP1.3 README 0.2.3 版本门禁、WP1.4 搜索至首读采纳关联。
 - M2（`feat/m2-v0.3.0`）已交付并待合入 `main`与准备 `v0.3.0`：WP2.0 `managed`/`hub-service` 模块拆分与 `yaml@2.9.1` 合规 frontmatter、WP2.1/2.2 分段读取（`outline`/`section`/`if_none_match`）与 usage 分母隔离、WP2.3 `skill-hub lint`、WP2.6 `stale`/`archived` 全链路、WP2.4 评测采样与 ADR 0015/0016、WP2.7 只读 Web 面板。
 - 采纳统计按筛选后的读取请求计数：`top1`、`top3` 和 `matchedReads` 来自已记录排名（M2 起收口为仅正文首读），`directReads` 含旧日志及其他未关联正文首段，`notFound` 只计读取返回的 `E_NOT_FOUND`。每个进程按入口保留最近 32 次成功搜索，只匹配同一日志路径内最近 10 分钟的候选，不推断会话或模型实际采用。
@@ -22,6 +23,17 @@
 - 生产 Skill、客户端配置和运行服务变更仍须按当前任务的显式授权范围执行。
 
 ---
+
+## M3 — v0.4.0
+
+| ID | 任务 | Status | 产出与验收边界 |
+|----|------|--------|---------------|
+| WP3.0 | MCP SDK 选型与双协议 stdio 探针 | done | [ADR 0017](../adr/0017-mcp-skills-extension-sdk-strategy.md) 冻结方案 A；探针与生产入口验收分开。 |
+| WP3.1 | SDK v2 迁移与 MCP Skills 扩展 | in_progress | `SKILL_HUB_MCP_SKILLS=on\|off` 和 `mcp_skills` 控制现代协议只读扩展；并行工位负责实际 Hub/安装包验收。 |
+| WP3.2 | 写入审计门及 CLI 接线 | done | `E_CONFLICT/audit_blocked`、update token v2、`--allow-audit-risk`、外置扫描双开关及完整性门禁；编译 CLI 回归。 |
+| WP3.3 | GitHub 子路径及外部锁预览 | done | `github:owner/repo[/subpath]`、`import-preview`、core 公共导出；编译 CLI 离线回归。 |
+
+WP3.2 / WP3.3 的 `done` 指实现及本工位验收。M3 整体合流、真实安装包与宿主验收另记。
 
 ## Phase 0 — 文档与工程基线
 

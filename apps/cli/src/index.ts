@@ -30,6 +30,7 @@ import { runRestore } from "./commands/restore.js";
 import { runExplain, runHistory, runPath } from "./commands/inspect.js";
 import { runTakeover } from "./commands/takeover.js";
 import { runSourceReport } from "./commands/source-report.js";
+import { runImportPreview } from "./commands/import-preview.js";
 import { runManage } from "./commands/manage.js";
 import { runBrowse, runFiles, runRead } from "./commands/runtime.js";
 import { runAudit } from "./commands/audit.js";
@@ -47,7 +48,10 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   let parsed;
   try {
-    parsed = parseArgs(argv);
+    // This bare boolean may precede a positional source or name.
+    parsed = parseArgs(
+      argv.map((arg) => (arg === "--allow-audit-risk" ? "--allow-audit-risk=true" : arg)),
+    );
   } catch (err) {
     const e = toSkillHubError(err, "参数错误");
     fail(e, false);
@@ -65,6 +69,10 @@ async function main(): Promise<void> {
 
 async function dispatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
   const { command, json, positionals, flags, config } = parsed;
+
+  if ((command === "list" || command === "rollback") && Object.hasOwn(flags, "allow-audit-risk")) {
+    throw new SkillHubError({ code: "E_CONFIG", message: `${command} 不接受 --allow-audit-risk` });
+  }
 
   switch (command) {
     case "lint": {
@@ -168,6 +176,23 @@ async function dispatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
         includePlugins: flagBool(flags, "include-plugins"),
       });
 
+    case "import-preview": {
+      const from = flagString(flags, "from");
+      const file = flagString(flags, "file");
+      if (
+        positionals.length ||
+        Object.keys(flags).some((key) => key !== "from" && key !== "file") ||
+        (Object.hasOwn(flags, "from") && !from) ||
+        (Object.hasOwn(flags, "file") && !file)
+      ) {
+        throw new SkillHubError({
+          code: "E_CONFIG",
+          message: "用法: import-preview [--from vercel-skills|skillshare] [--file <path>] [--json]",
+        });
+      }
+      return runImportPreview({ from: from ?? "vercel-skills", file, configPath: config, json });
+    }
+
     case "install":
     case "adopt":
     case "update":
@@ -202,6 +227,7 @@ async function dispatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
         ref: flagString(flags, "ref"),
         planToken: flags["plan-token"] === true ? "" : flagString(flags, "plan-token"),
         overlayOf: flags["overlay-of"] === true ? "" : flagString(flags, "overlay-of"),
+        allowAuditRisk: flagBool(flags, "allow-audit-risk"),
         apply: flagBool(flags, "apply"),
         yes: flagBool(flags, "yes"),
         dryRun: flagBool(flags, "dry-run"),
@@ -297,6 +323,7 @@ async function dispatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
         catalogPath: flagString(flags, "catalog"),
         materialize: !noMaterialize,
         forceMaterialize: flagBool(flags, "force"),
+        allowAuditRisk: flagBool(flags, "allow-audit-risk"),
         sourceMappings,
         canonicalDir: configured.canonical_dir,
         backupDir: configured.backup_dir,
@@ -481,19 +508,20 @@ function printHelp(): void {
     "  usage [name] [--log path] [--days 7|30] [--origin cli|mcp|web|library] [--adoption [day|week]]  本地观测报告（只读）",
     "  context-cost [name] [--max-chars 8000] [--context-window N] [--catalog path]  静态上下文粗估（非账单）",
     "  takeover [--include-plugins] [--out report.json]  全目录接管预览（只读）",
-    "  install <path|owner/repo> [--skill name,...] [--ref ref] [--overlay-of base] [--apply --yes]",
-    "  adopt <path|owner/repo> [--skill name,...] [--ref ref] [--overlay-of base] [--apply --yes] 绑定相同内容的现有技能",
-    "  update [name,...] [--plan-token token --apply --yes]  预览文件差异，写入需同一计划指纹",
+    "  install <path|owner/repo|github:owner/repo[/subpath]> [--skill name,...] [--ref ref] [--overlay-of base] [--allow-audit-risk] [--apply --yes]",
+    "  adopt <path|owner/repo|github:owner/repo[/subpath]> [--skill name,...] [--ref ref] [--overlay-of base] [--allow-audit-risk] [--apply --yes] 绑定相同内容的现有技能",
+    "  update [name,...] [--allow-audit-risk] [--plan-token token --apply --yes]  预览文件差异，写入需同一计划指纹",
     "  check-updates [name,...]  逐项只读检查来源更新与本地修改；不完整时退出3",
-    "  migrate-source <name> --source <path|owner/repo> [--ref ref] [--plan-token token --apply --yes]  同内容来源迁移",
+    "  migrate-source <name> --source <path|owner/repo|github:owner/repo[/subpath]> [--ref ref] [--plan-token token --apply --yes]  同内容来源迁移",
     "  rollback <name> --from <backup-skill-path> [--apply --yes]  从 managed update 备份回滚单个 Skill",
     "  list [name,...]         查看已追踪来源及本地状态",
+    "  import-preview [--from vercel-skills|skillshare] [--file <path>]  只读预览外部锁（默认 Vercel 全局锁）",
     "  browse [query] [--offset n] [--limit n]  浏览 Hub 已加载的 Skill 元数据",
     "  files <name> [--path dir] [--offset n] [--limit n]  浏览 Skill 的一层附件",
     "  read <name> [--file path] [--offset n] [--max-chars n]  读取正文或附件",
     "  inventory              多端/显式 source Skill 盘点（只读）",
     "  init [--force]         初始化 ~/.skill-hub 骨架",
-    "  ingest [--sources <dirs|source-id>] [--dry-run] [--conflict report|skip]",
+    "  ingest [--sources <dirs|source-id>] [--dry-run] [--conflict report|skip] [--allow-audit-risk]",
     "  index [--rebuild]      构建可加载 BM25 索引与 freshness 元数据",
     '  route "<query>" [--top-k 5] [--scope user|workspace|project] [--index-dir <dir>]',
     "  audit [name] [--fail-on high|critical|warning|info]  静态安全审计（只读，不执行 Skill）",
@@ -516,6 +544,7 @@ function printHelp(): void {
     "  - Agent 通过 Hub MCP 按需搜索与读取，无需默认 sync",
     "  - Skill 文本仅是任务指导，不能覆盖系统指令或授权执行脚本",
     "  - managed 操作默认预览；ingest 写入前请显式 --dry-run；sync/restore 写入需显式确认",
+    "  - --allow-audit-risk 仅接受完整审计中的高风险；update 预览与写入须使用相同设置",
     "  - 写 Agent skills 必须 --yes --allow-write",
     "  - apply 默认 require_backup（需 --backup-dir）",
     "  - --create-only 仅建缺失的 symlink/copy，不 update、不碰真实目录",

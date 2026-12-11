@@ -53,6 +53,15 @@ export type {
   ManageSkillsOptions,
   ManageSkillsResult,
 } from "./managed.js";
+export { previewExternalLock } from "./external-lock.js";
+export type {
+  ExternalLockFormat,
+  ExternalLockHash,
+  ExternalLockPreview,
+  ExternalLockPreviewEntry,
+  ExternalLockPreviewIssue,
+  ExternalLockPreviewOptions,
+} from "./external-lock.js";
 export type { TakeoverRoot } from "./takeover.js";
 export { splitFrontmatter } from "./frontmatter.js";
 export { parseSkillMd } from "./parse.js";

@@ -104,12 +104,12 @@ async function dispatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
     case "context-cost": {
       const allowed =
         command === "usage"
-          ? ["log", "days", "origin"]
+          ? ["log", "days", "origin", "adoption"]
           : ["catalog", "max-chars", "context-window"];
       if (positionals.length > 1)
         throw new SkillHubError({ code: "E_CONFIG", message: `${command}最多接受一个Skill名称` });
       for (const key of Object.keys(flags)) {
-        if (!allowed.includes(key) || flags[key] === true)
+        if (!allowed.includes(key) || (key !== "adoption" && flags[key] === true))
           throw new SkillHubError({ code: "E_CONFIG", message: `${command}参数无效: --${key}` });
       }
       return command === "usage"
@@ -119,6 +119,7 @@ async function dispatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
             file: flagString(flags, "log"),
             days: flagString(flags, "days"),
             origin: flagString(flags, "origin"),
+            adoption: flags.adoption,
           })
         : runContextCost({
             json,
@@ -378,6 +379,9 @@ async function dispatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
         file: flagString(flags, "file"),
         offset: parseOptionalIntegerFlag(flags, "offset"),
         maxChars: parseOptionalIntegerFlag(flags, "max-chars"),
+        outline: flagBool(flags, "outline"),
+        section: flagString(flags, "section"),
+        ifNoneMatch: flagString(flags, "if-none-match"),
         catalogPath: flagString(flags, "catalog"),
         configPath: config,
       });
@@ -474,7 +478,7 @@ function printHelp(): void {
     "",
     "命令:",
     "  doctor                 环境自检（只读）",
-    "  usage [name] [--log path] [--days 7|30] [--origin cli|mcp|web|library]  本地观测报告（只读）",
+    "  usage [name] [--log path] [--days 7|30] [--origin cli|mcp|web|library] [--adoption [day|week]]  本地观测报告（只读）",
     "  context-cost [name] [--max-chars 8000] [--context-window N] [--catalog path]  静态上下文粗估（非账单）",
     "  takeover [--include-plugins] [--out report.json]  全目录接管预览（只读）",
     "  install <path|owner/repo> [--skill name,...] [--ref ref] [--overlay-of base] [--apply --yes]",

@@ -10,7 +10,7 @@ import { lstat, readdir, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { constants } from "node:fs";
 import type { Catalog, SkillMeta } from "@skill-hub/core";
-import { catalogToSkillMetas, sha256Content } from "@skill-hub/core";
+import { catalogToSkillMetas, isArchivedSkill, sha256Content } from "@skill-hub/core";
 import { SkillHubError, isPathInside } from "@skill-hub/shared";
 import { loadHubSkills } from "./hub-service.js";
 import {
@@ -92,6 +92,7 @@ export interface SkillReadResult extends Partial<SkillOutline> {
   notModified?: true;
   autoOutline?: true;
   hint?: string;
+  warning?: "archived";
 }
 
 export async function skillList(
@@ -103,6 +104,7 @@ export async function skillList(
     catalogPath?: string;
     configPath?: string;
     taxonomyPath?: string;
+    includeArchived?: boolean;
   } = {},
 ): Promise<SkillListResult> {
   const offset = boundedInteger(options.offset, "offset", 0, MAX_OFFSET);
@@ -111,6 +113,7 @@ export async function skillList(
   const { skills } = await loadHubSkills({
     catalogPath: options.catalogPath,
     configPath: options.configPath,
+    includeArchived: options.includeArchived,
   });
   const taxonomy = await loadTaxonomy({ path: options.taxonomyPath });
   const tagFilter = options.tag?.trim();
@@ -231,6 +234,7 @@ async function readSkillContentCore(
     options.catalogPath,
     options.configPath,
     options.catalog,
+    true,
   );
   const file = normalizeRelativePath(options.file ?? "SKILL.md", "file", false);
   const isSkillMd = file.toLowerCase() === "skill.md";
@@ -306,6 +310,7 @@ async function readSkillContentCore(
     totalChars: raw.length,
     truncated: false,
     hash,
+    ...(isArchivedSkill(skill.meta) ? { warning: "archived" } : {}),
   };
   let text = raw;
   if (section !== undefined) {
@@ -329,7 +334,7 @@ async function readSkillContentCore(
     options.offset === undefined &&
     ifNoneMatch === undefined &&
     raw.length > AUTO_OUTLINE_THRESHOLD;
-  if (ifNoneMatch !== undefined && ifNoneMatch.replace(/^sha256:/, "") === hash.slice(7)) {
+  if (ifNoneMatch?.toLowerCase().replace(/^sha256:/, "") === hash.slice(7)) {
     result.notModified = true;
   } else if (mode === "outline" || autoOutline) {
     result.mode = "outline";
@@ -375,18 +380,22 @@ async function loadRuntimeSkill(
   catalogPath?: string,
   configPath?: string,
   catalog?: Catalog,
+  includeArchived = false,
 ): Promise<RuntimeSkill> {
   const name = nameInput.trim();
   if (!name) throw new SkillHubError({ code: "E_CONFIG", message: "需要 skill name" });
   const skills = catalog
-    ? catalogToSkillMetas(catalog)
-    : (await loadHubSkills({ catalogPath, configPath })).skills;
+    ? catalogToSkillMetas(catalog, { includeArchived })
+    : (await loadHubSkills({ catalogPath, configPath, includeArchived })).skills;
   const meta = skills.find((skill) => skill.name === name);
   if (!meta) {
     throw new SkillHubError({
       code: "E_NOT_FOUND",
       message: `skill 不存在: ${name}`,
-      details: { name, suggestions: suggestSkillNames(name, skills) },
+      details: {
+        name,
+        suggestions: suggestSkillNames(name, skills.filter((skill) => !isArchivedSkill(skill))),
+      },
     });
   }
   try {

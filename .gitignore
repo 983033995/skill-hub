@@ -28,6 +28,7 @@ Thumbs.db
 # Runtime outputs (local)
 outputs/*
 !outputs/.gitkeep
+evals/router/private/
 
 # User hub mirrors (never commit real skill libraries)
 .skill-hub-mirror/

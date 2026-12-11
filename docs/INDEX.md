@@ -105,6 +105,8 @@
 | [adr/0012-local-usage-context-estimates.md](./adr/0012-local-usage-context-estimates.md) | 本地可选使用观测与启发式上下文估算的语义/隐私边界 |
 | [adr/0013-streamable-http-hosting.md](./adr/0013-streamable-http-hosting.md) | 已撤回HTTP传输的历史决策与stdio边界 |
 | [adr/0014-single-npm-distribution.md](./adr/0014-single-npm-distribution.md) | 保留workspace私有的单包npm命令发行与安装门禁 |
+| [adr/0015-opt-in-eval-capture.md](./adr/0015-opt-in-eval-capture.md) | 独立的本地评测记录、采纳趋势与离线标注 |
+| [adr/0016-outline-read-and-archive-status.md](./adr/0016-outline-read-and-archive-status.md) | 大纲、章节、SHA-256 重验及归档读取契约 |
 | [adr/0008-typesafe-jev-semantic-router.md](./adr/0008-typesafe-jev-semantic-router.md) | Jev 可选语义路由与 BM25 降级 |
 | [adr/0006-managed-skill-lifecycle.md](./adr/0006-managed-skill-lifecycle.md) | 来源锁与完整目录版本管理 |
 | [adr/0000-template.md](./adr/0000-template.md) | 已归档的模板指针 |

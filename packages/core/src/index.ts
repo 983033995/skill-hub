@@ -34,6 +34,14 @@ export type {
   SkillAuditResult,
   SkillAuditSummary,
 } from "./audit.js";
+export { loadExternalScanner } from "./external-scanner.js";
+export type {
+  ExternalScanner, ExternalScannerExecutor, ExternalScannerResult,
+} from "./external-scanner.js";
+export { assertManagedAudit, createManagedAuditGate, recheckAuditedTree } from "./managed/audit-gate.js";
+export type {
+  ManagedAuditGate, ManagedAuditOverride, ManagedAuditSummary, ManagedAuditTarget,
+} from "./managed/audit-gate.js";
 export { inspectTakeover } from "./takeover.js";
 export { inspectSourceReport, validateReportName } from "./source-report.js";
 export { manageSkills, MANAGED_LOCK_FILENAME } from "./managed.js";
@@ -41,6 +49,7 @@ export type {
   ManagedAction,
   ManagedReadIssue,
   ManagedFileChange,
+  ManageSkillItem,
   ManageSkillsOptions,
   ManageSkillsResult,
 } from "./managed.js";

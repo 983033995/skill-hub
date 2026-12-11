@@ -6,6 +6,7 @@ import {
   loadHubConfig,
   manageSkills,
   readCatalog,
+  recheckAuditedTree,
   resolveHubConfigPaths,
   updateCatalog,
   upsertSkills,
@@ -28,6 +29,7 @@ export async function runManage(options: {
   apply: boolean;
   yes: boolean;
   dryRun: boolean;
+  allowAuditRisk?: boolean;
 }): Promise<number> {
   if (options.action === "check-updates" && (options.apply || options.yes)) {
     throw new SkillHubError({
@@ -108,18 +110,26 @@ export async function runManage(options: {
     canonicalDir: config.canonical_dir,
     stateDir: layout.home,
     dryRun,
+    allowAuditRisk: options.allowAuditRisk,
   });
   let latest = catalog;
   if (!dryRun && result.skills.length) {
+    const audits = new Map(result.items.map((item) => [item.name, item.audit]));
     const { catalog: next } = await updateCatalog(
       layout.catalog,
-      (current) => upsertSkills(current, result.skills).catalog,
+      async (current) => {
+        for (const skill of result.skills) {
+          const audit = audits.get(skill.name);
+          if (audit) await recheckAuditedTree(skill.path, audit);
+        }
+        return upsertSkills(current, result.skills).catalog;
+      },
     );
     latest = next;
     await appendHistoryBatch(
       layout.history,
       result.items
-        .filter((i) => i.status === "applied")
+        .filter((i) => i.status === "applied" || i.auditOverride)
         .map((item) => ({
           at: new Date().toISOString(),
           type: next.skills[item.name]?.provenance?.overlayOf
@@ -130,7 +140,7 @@ export async function runManage(options: {
           source: item.source,
           path: next.skills[item.name]?.path,
           hash: next.skills[item.name]?.hash,
-          detail: { managed: true, backupPath: item.backupPath },
+          detail: { managed: true, backupPath: item.backupPath, auditOverride: item.auditOverride },
         })),
     );
     await runIndex({ json: true, rebuild: false, configPath: options.configPath, quiet: true });
@@ -164,6 +174,11 @@ export async function runManage(options: {
           `  ${item.action} ${item.name}${descriptions.get(item.name) ? ` — ${descriptions.get(item.name)}` : ""} [${item.status}]${item.localStatus ? ` local=${item.localStatus} upstream=${item.upstreamStatus} update=${item.updateAvailable ?? "unknown"}` : ""}${item.message ? ` ${item.message}` : ""}${item.backupPath ? ` backup=${item.backupPath}` : ""}`,
       ),
       ...result.items.flatMap((item) =>
+        item.audit
+          ? [`    audit: complete=${item.audit.complete}, high=${item.audit.summary.high}, critical=${item.audit.summary.critical}${item.auditOverride ? " (已接受风险)" : ""}`]
+          : [],
+      ),
+      ...result.items.flatMap((item) =>
         (item.changes ?? []).map(
           (change) =>
             `    ${change.change} ${change.path} (${change.before?.kind ?? "absent"} → ${change.after?.kind ?? "absent"})`,
@@ -193,5 +208,5 @@ export async function runManage(options: {
       ...(!dryRun ? ["catalog/index 已更新；可通过 MCP 按需加载，无需默认 sync"] : []),
     ]);
   }
-  return result.complete === false ? 3 : 0;
+  return result.complete === false ? 3 : result.items.some((item) => item.audit?.blocked) ? 2 : 0;
 }

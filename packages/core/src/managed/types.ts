@@ -1,5 +1,6 @@
 import type { SkillTreeEntry } from "../tree.js";
 import type { SkillMeta } from "../types.js";
+import type { ManagedAuditOverride, ManagedAuditSummary } from "./audit-gate.js";
 
 export type ManagedSourceType = "local" | "github";
 
@@ -58,6 +59,8 @@ export interface ManageSkillsOptions {
   stateDir: string;
   /** 默认 true；dry-run 不写 hub、state 或 Agent 目录。 */
   dryRun?: boolean;
+  /** Explicitly accept complete high/critical findings; incomplete audits always block. */
+  allowAuditRisk?: boolean;
 }
 
 export interface ManagedFileChange {
@@ -108,6 +111,8 @@ export interface ManageSkillItem {
   sourceLockChanged?: boolean;
   previousSource?: ManagedSourceLock;
   nextSource?: ManagedSourceLock;
+  audit?: ManagedAuditSummary;
+  auditOverride?: ManagedAuditOverride;
 }
 
 export interface ManageSkillsResult {
@@ -142,6 +147,7 @@ export interface PlannedSkill {
   operation: "install" | "update" | "adopt" | "noop" | "migrate-source";
   previousLock?: ManagedSourceLock;
   changes?: ManagedFileChange[];
+  audit?: ManagedAuditSummary;
 }
 
 export interface GitCheckout {

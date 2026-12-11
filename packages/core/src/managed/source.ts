@@ -104,6 +104,7 @@ async function scanSourceRoot(
   root: string,
   sourceBase: Omit<ManagedSourceLock, "subpath" | "treeHash">,
   requested: string[] | undefined,
+  lockRoot = root,
 ): Promise<SourceSkill[]> {
   const issues: Array<{ path: string; message: string }> = [];
   const scanned = await scanSkills(root, {
@@ -119,8 +120,8 @@ async function scanSourceRoot(
   const selected = selectNames(scanned, requested, sourceBase.url ?? sourceBase.path ?? root);
   const resolved: SourceSkill[] = [];
   for (const candidate of selected) {
-    const subpath = relativeSubpath(root, candidate.path);
-    const skillPath = pathFromSubpath(root, subpath);
+    const subpath = relativeSubpath(lockRoot, candidate.path);
+    const skillPath = pathFromSubpath(lockRoot, subpath);
     assertInside(await realpath(root), await realpath(skillPath), "来源 skill");
     const source = await parseSourceSkill(skillPath, { ...sourceBase, subpath });
     if (source.name !== candidate.name) {
@@ -237,8 +238,19 @@ export async function sourcesForInstall(
   }
   const checkout = await checkoutGithub(parsed.url!, ref);
   try {
+    let scanRoot = checkout.root;
+    if (parsed.subpath !== undefined) {
+      scanRoot = pathFromSubpath(checkout.root, parsed.subpath);
+      const checkoutRealPath = await realpath(checkout.root);
+      const target = await rootForRead(scanRoot, "GitHub 子路径");
+      if (!target.exists) throw pathError("GitHub 子路径不存在", { subpath: parsed.subpath });
+      assertInside(checkoutRealPath, target.path, "GitHub 子路径");
+      if (target.path !== pathFromSubpath(checkoutRealPath, parsed.subpath)) {
+        throw pathError("GitHub 子路径不能经过 symlink", { subpath: parsed.subpath });
+      }
+    }
     const skills = await scanSourceRoot(
-      checkout.root,
+      scanRoot,
       {
         type: "github",
         url: checkout.url,
@@ -246,6 +258,7 @@ export async function sourcesForInstall(
         commit: checkout.commit,
       },
       requested,
+      checkout.root,
     );
     attachOverlayOf(skills, overlayOf);
     return {

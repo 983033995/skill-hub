@@ -3,7 +3,7 @@ import path from "node:path";
 import { SkillHubError, resolveAbsolutePath } from "@skill-hub/shared";
 import type { SkillProvenance } from "@skill-hub/shared";
 
-export type SkillHistoryType = "ingest" | "sync" | "index" | "overlay" | "fork";
+export type SkillHistoryType = "ingest" | "sync" | "index" | "overlay" | "fork" | "archive";
 
 /** 本地可审计的 Skill 生命周期事件；正文永远不写入 history。 */
 export interface SkillHistoryEntry {

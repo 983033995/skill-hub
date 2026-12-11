@@ -1,12 +1,51 @@
-import { open, readFile, realpath } from "node:fs/promises";
+import { mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import path from "node:path";
-import { catalogHash, sha256Content, type Catalog, type CatalogSkillEntry } from "@skill-hub/core";
+import {
+  catalogHash,
+  catalogToSkillMetas,
+  isArchivedSkill,
+  sha256Content,
+  type Catalog,
+  type CatalogSkillEntry,
+} from "@skill-hub/core";
 import { SkillHubError, isPathInside, resolveAbsolutePath } from "@skill-hub/shared";
 import { Bm25Router } from "./bm25.js";
 import type { Bm25IndexArtifact, IndexMeta } from "./types.js";
 
 export const BM25_ARTIFACT_FILENAME = "bm25.json";
+
+/** Publish a searchable snapshot; a catalog may have zero unarchived candidates. */
+export async function writeActiveBm25Index(indexDir: string, catalog: Catalog) {
+  const directory = resolveAbsolutePath(indexDir);
+  const skills = catalogToSkillMetas(catalog, { includeArchived: false });
+  const router = new Bm25Router();
+  await router.build(skills);
+  await mkdir(directory, { recursive: true });
+  const meta = {
+    version: 1,
+    engine: "bm25",
+    builtAt: new Date().toISOString(),
+    skillCount: skills.length,
+    catalogHash: catalogHash(catalog),
+    artifact: BM25_ARTIFACT_FILENAME,
+    artifactFormat: "skill-hub.bm25.v2",
+  } as const;
+  await writeIndexJson(path.join(directory, meta.artifact), router.toArtifact());
+  await writeIndexJson(path.join(directory, "index-meta.json"), meta);
+  return meta;
+}
+
+async function writeIndexJson(file: string, value: unknown) {
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { flag: "wx" });
+    await rename(temporary, file);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
 
 export interface IndexInspection {
   fresh: boolean;
@@ -78,14 +117,23 @@ export async function inspectBm25Index(options: {
   try {
     const artifact = JSON.parse(await readFile(artifactPath, "utf8")) as Bm25IndexArtifact;
     const router = Bm25Router.fromArtifact(artifact);
-    if (meta.skillCount !== router.toArtifact().docs.length) {
+    const entries = Object.values(options.catalog!.skills).filter(
+      (entry) => !isArchivedSkill(entry),
+    );
+    const names = new Set(entries.map((entry) => entry.name));
+    if (meta.skillCount !== artifact.docs.length) {
       throw new Error(
-        `skillCount 不一致（meta=${meta.skillCount}, artifact=${router.toArtifact().docs.length}）`,
+        `skillCount 不一致（meta=${meta.skillCount}, artifact=${artifact.docs.length}）`,
       );
+    }
+    if (
+      names.size !== artifact.docs.length ||
+      artifact.docs.some(({ meta }) => isArchivedSkill(meta) || !names.delete(meta.name))
+    ) {
+      throw new Error("artifact 候选与 catalog 的未归档条目不一致");
     }
     // catalogHash 只证明两份元数据一致；文件可能已经被用户更新。
     // 只校验 SKILL.md，不扫描/执行附件，也不把正文放进检索索引。
-    const entries = Object.values(options.catalog!.skills);
     const drifted: string[] = [];
     for (let start = 0; start < entries.length; start += 16) {
       const batch = await Promise.all(

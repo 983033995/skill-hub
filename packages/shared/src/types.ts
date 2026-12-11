@@ -13,7 +13,7 @@ export type SkillScope = "user" | "workspace" | "project";
 
 export type SkillSourceType = "local" | "git" | "registry" | "generated";
 
-export type SkillStatus = "active" | "draft" | "deprecated";
+export type SkillStatus = "active" | "draft" | "deprecated" | "archived";
 
 /** Skill 来源与版本线索。所有字段均可选，保证旧 catalog 可继续读取。 */
 export interface SkillProvenance {

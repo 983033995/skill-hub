@@ -1,4 +1,4 @@
-import { estimateContext } from "@skill-hub/core";
+import { estimateContext, isArchivedSkill, readLocalSkillManifest } from "@skill-hub/core";
 import { lstat } from "node:fs/promises";
 import { SkillHubError } from "@skill-hub/shared";
 import { loadHubSkills } from "./hub-service.js";
@@ -13,6 +13,7 @@ export async function skillContextCost(
     configPath?: string;
     maxChars?: number;
     contextWindow?: number;
+    includeArchived?: boolean;
   } = {},
 ) {
   const maxChars = options.maxChars ?? 8000;
@@ -44,11 +45,13 @@ export async function skillContextCost(
       for (const meta of selected.slice().sort((a, b) => a.name.localeCompare(b.name))) {
         const metadata = estimateContext(`${meta.name}\n${meta.description}`);
         try {
-          const { body, hash: expectedHash } = await inspectSkillText({
-            name: meta.name,
-            catalogPath: options.catalogPath,
-            configPath: options.configPath,
-          });
+          const { body, hash: expectedHash } = isArchivedSkill(meta)
+            ? await readLocalSkillManifest(meta.path).then(({ raw, hash }) => ({ body: raw, hash }))
+            : await inspectSkillText({
+                name: meta.name,
+                catalogPath: options.catalogPath,
+                configPath: options.configPath,
+              });
           const fullBody = estimateContext(body);
           const initialPage = estimateContext(body.slice(0, maxChars));
           items.push({

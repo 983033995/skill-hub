@@ -4,6 +4,7 @@ import {
   createEmptyCatalog,
   detectConflicts,
   hashSkillTree,
+  isArchivedSkill,
   materializeToCanonical,
   readCatalog,
   scanSkills,
@@ -97,14 +98,14 @@ export async function runIngest(options: {
   const unresolved: string[] = [];
   for (const [name, variants] of groups) {
     if (!conflictNames.has(name)) {
-      selected.push(variants[0]!);
+      selected.push(variants.find((variant) => !isArchivedSkill(variant)) ?? variants[0]!);
       continue;
     }
     const preferred = options.prefer
       ? variants.filter((skill) => isPathInside(skill.path, options.prefer!))
       : [];
     if (preferred.length && new Set(preferred.map((skill) => trees.get(skill.path))).size === 1) {
-      selected.push(preferred[0]!);
+      selected.push(preferred.find((variant) => !isArchivedSkill(variant)) ?? preferred[0]!);
     } else unresolved.push(name);
   }
   // report 模式整个批次不写；skip 模式仅导入无冲突项。

@@ -25,4 +25,16 @@ describe("global sync scope", () => {
       ["project", "project"],
     ]);
   });
+
+  it("excludes archived user and project entries without treating them as missing", () => {
+    const result = filterGlobalSyncSkills([
+      { ...meta("archived-user"), provenance: { status: "archived" } },
+      { ...meta("archived-project"), provenance: { scope: "project", status: "archived" } },
+    ]);
+    expect(result.skills).toEqual([]);
+    expect(result.excluded.map(({ reason }) => reason)).toEqual([
+      "归档 Skill 不同步到全局 Agent",
+      "归档 Skill 不同步到全局 Agent",
+    ]);
+  });
 });

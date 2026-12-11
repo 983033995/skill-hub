@@ -1,11 +1,11 @@
-import { mkdir, mkdtemp, writeFile, unlink, utimes, rename, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, unlink, utimes, rename, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { buildCatalog, catalogHash, parseSkillMd, writeCatalog } from "@skill-hub/core";
 import type { SkillMeta } from "@skill-hub/core";
 import { createBm25Router } from "./bm25.js";
-import { inspectBm25Index } from "./index-store.js";
+import { inspectBm25Index, writeActiveBm25Index } from "./index-store.js";
 import { skillSearch } from "./hub-service.js";
 
 const skill: SkillMeta = {
@@ -17,6 +17,36 @@ const skill: SkillMeta = {
 };
 
 describe("persistent index freshness", () => {
+  it("rejects a matching-hash index containing archive entries even at equal candidate count", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "skill-hub-index-archived-"));
+    try {
+      const file = path.join(dir, "SKILL.md");
+      await writeFile(file, "---\nname: pdf-merge\ndescription: merge pdf files\n---\nBody");
+      const active = await parseSkillMd(file);
+      const archived: SkillMeta = {
+        ...active,
+        name: "archived-pdf",
+        path: path.join(dir, "missing"),
+        provenance: { status: "archived" },
+      };
+      const catalog = buildCatalog([active, archived]);
+      const indexDir = path.join(dir, "index");
+      await writeActiveBm25Index(indexDir, catalog);
+      expect(await inspectBm25Index({ indexDir, catalog })).toMatchObject({
+        fresh: true,
+        meta: { skillCount: 1 },
+      });
+      const staleRouter = createBm25Router();
+      await staleRouter.build([{ ...archived, provenance: { status: "active" } }]);
+      await writeFile(path.join(indexDir, "bm25.json"), JSON.stringify(staleRouter.toArtifact()));
+      expect(await inspectBm25Index({ indexDir, catalog })).toMatchObject({
+        fresh: false,
+        router: null,
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it("loads a matching bm25 artifact", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "skill-hub-index-"));
     await mkdir(dir, { recursive: true });

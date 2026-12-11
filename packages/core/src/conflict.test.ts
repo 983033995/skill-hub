@@ -56,4 +56,29 @@ describe("detectConflicts / mergeSkillMetas", () => {
     expect(selectPreferredSkill(skills)?.hash).toBe("sha256:project");
     expect(effectiveSkillScope(skills[0]!)).toBe("user");
   });
+
+  it("prefers an unarchived variant regardless of scope, order or matching hashes", () => {
+    const active = meta({
+      name: "pdf",
+      hash: "sha256:active",
+      path: "/user/pdf",
+      provenance: { status: "active" },
+    });
+    const archived = meta({
+      name: "pdf",
+      hash: "sha256:old",
+      path: "/project/pdf",
+      provenance: { scope: "project", status: "archived" },
+    });
+    for (const variants of [
+      [active, archived],
+      [archived, active],
+    ]) {
+      expect(selectPreferredSkill(variants)).toBe(active);
+      expect(detectConflicts(variants)[0]?.winner?.path).toBe(active.path);
+      expect(
+        mergeSkillMetas(variants.map((variant) => ({ ...variant, hash: "sha256:same" }))),
+      ).toMatchObject([{ path: active.path, provenance: { status: "active" } }]);
+    }
+  });
 });

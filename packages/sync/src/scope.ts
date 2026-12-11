@@ -1,4 +1,4 @@
-import type { SkillMeta } from "@skill-hub/core";
+import { isArchivedSkill, type SkillMeta } from "@skill-hub/core";
 import type { SkillScope } from "@skill-hub/shared";
 
 export interface SyncScopeExclusion {
@@ -20,7 +20,7 @@ export function filterGlobalSyncSkills(skills: SkillMeta[]): {
   const excluded: SyncScopeExclusion[] = [];
   for (const skill of skills) {
     const scope = skill.provenance?.scope ?? "user";
-    if (scope === "user") {
+    if (scope === "user" && !isArchivedSkill(skill)) {
       eligible.push(skill);
       continue;
     }
@@ -28,7 +28,9 @@ export function filterGlobalSyncSkills(skills: SkillMeta[]): {
       name: skill.name,
       scope,
       source: skill.provenance?.sourceRef ?? skill.source ?? skill.path,
-      reason: "project/workspace Skill 不默认同步到全局 Agent",
+      reason: isArchivedSkill(skill)
+        ? "归档 Skill 不同步到全局 Agent"
+        : "project/workspace Skill 不默认同步到全局 Agent",
     });
   }
   return { skills: eligible, excluded };

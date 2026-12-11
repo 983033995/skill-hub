@@ -23,6 +23,7 @@ export async function skillUsageOverview(
     catalogPath?: string;
     configPath?: string;
     taxonomyPath?: string;
+    includeArchived?: boolean;
     now?: Date;
   } = {},
 ) {
@@ -85,7 +86,7 @@ export async function skillUsageOverview(
     )
       previous.lastReadAt = value.lastReadAt;
   }
-  // The denominator is computed BEFORE any UI filters and excludes Skills no longer in the catalog.
+  // Compute the denominator before UI filters, using only the selected catalog inventory.
   const totalInitialReads = skills.reduce(
     (sum, skill) => sum + (grouped.get(skill.name)?.initialBodyReads ?? 0),
     0,
@@ -159,7 +160,7 @@ export async function skillUsageOverview(
       totalInitialReads,
       observedSkillCount: all.filter((row) => row.observed).length,
       denominator:
-        "Successful initial-body reads of the current catalog, within selected days/origin; unchanged by query/tag/status filters.",
+        "Successful initial-body reads of the selected catalog inventory, within selected days/origin; unchanged by query/tag/status filters.",
     },
     context: {
       complete: costs.complete,

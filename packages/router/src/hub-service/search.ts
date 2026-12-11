@@ -29,6 +29,7 @@ async function searchSkills(options: {
   indexDir?: string;
   profilesDir?: string;
   taxonomyPath?: string;
+  includeArchived?: boolean;
 }): Promise<
   Omit<RouteWithProfileResult, "results"> & {
     results: Array<RouteWithProfileResult["results"][number] & { tags: SkillTag[] }>;
@@ -60,6 +61,7 @@ async function searchSkills(options: {
   const { skills } = await loadHubSkills({
     catalogPath,
     skillsDir: resolvedConfig.canonical_dir,
+    includeArchived: options.includeArchived,
   });
   const topK = options.topK ?? config.router.top_k ?? 5;
   const engine = options.engine ?? config.router.engine;
@@ -80,6 +82,7 @@ async function searchSkills(options: {
         })
       : null;
   const hasFilteredCandidates = Boolean(
+    options.includeArchived ||
     options.profile ||
     (options.scope && (Array.isArray(options.scope) ? options.scope.length : true)),
   );

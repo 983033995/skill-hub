@@ -1,8 +1,19 @@
-import { readFile, writeFile, mkdir, rename, rm, open, lstat, unlink } from "node:fs/promises";
+import {
+  readFile,
+  writeFile,
+  mkdir,
+  rename,
+  rm,
+  open,
+  lstat,
+  realpath,
+  unlink,
+} from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { SkillHubError, resolveAbsolutePath } from "@skill-hub/shared";
-import type { Catalog, CatalogSkillEntry, SkillMeta } from "./types.js";
+import { appendHistoryBatch } from "./history.js";
+import type { Catalog, CatalogSkillEntry, SkillMeta, SkillStatus } from "./types.js";
 
 export function createEmptyCatalog(now: Date = new Date()): Catalog {
   return {
@@ -42,8 +53,12 @@ export function skillMetaToCatalogEntry(meta: SkillMeta): CatalogSkillEntry {
   return entry;
 }
 
-export function catalogToSkillMetas(catalog: Catalog): SkillMeta[] {
+export function catalogToSkillMetas(
+  catalog: Catalog,
+  options: { includeArchived?: boolean } = {},
+): SkillMeta[] {
   return Object.values(catalog.skills)
+    .filter((entry) => options.includeArchived || !isArchivedSkill(entry))
     .map((e): SkillMeta => ({
       name: e.name,
       description: e.description,
@@ -91,10 +106,128 @@ export function upsertSkills(
       continue;
     }
     next.skills[s.name] = skillMetaToCatalogEntry(s);
+    if (isArchivedSkill(existing)) {
+      const entry = next.skills[s.name]!;
+      entry.provenance = { ...entry.provenance, status: "archived" };
+    }
     updated.push(s.name);
   }
 
   return { catalog: next, skipped, updated };
+}
+
+export function isArchivedSkill(entry: Pick<CatalogSkillEntry, "provenance"> | undefined): boolean {
+  return entry?.provenance?.status === "archived";
+}
+
+export interface CatalogArchiveOptions {
+  catalogPath: string;
+  historyPath: string;
+  names: string[];
+  dryRun?: boolean;
+  planToken?: string;
+}
+
+export function archiveCatalogSkills(options: CatalogArchiveOptions) {
+  return changeArchiveStatus("archive", options);
+}
+
+export function unarchiveCatalogSkills(options: CatalogArchiveOptions) {
+  return changeArchiveStatus("unarchive", options);
+}
+
+async function changeArchiveStatus(
+  action: "archive" | "unarchive",
+  options: CatalogArchiveOptions,
+) {
+  const abs = resolveAbsolutePath(options.catalogPath);
+  const historyPath = resolveAbsolutePath(options.historyPath);
+  const names = [...new Set(options.names)].sort();
+  const dryRun = options.dryRun !== false;
+  if (!names.length || names.some((name) => !name || name.trim() !== name)) {
+    throw new SkillHubError({ code: "E_CONFIG", message: "需要一个或多个精确的 Skill 名称" });
+  }
+  if (historyPath === abs || historyPath === `${abs}.lock`) {
+    throw new SkillHubError({ code: "E_CONFIG", message: "catalog 与 history 必须是不同文件" });
+  }
+  if (!dryRun && !options.planToken) {
+    throw new SkillHubError({ code: "E_CONFIG", message: "写入需要预览返回的 planToken" });
+  }
+  const run = async () => {
+    const current = await readCatalog(abs);
+    const planToken = `sha256:${createHash("sha256")
+      .update(
+        JSON.stringify([action, abs, historyPath, names, current.updatedAt, catalogHash(current)]),
+      )
+      .digest("hex")}`;
+    if (!dryRun && options.planToken !== planToken) {
+      throw new SkillHubError({ code: "E_CONFLICT", message: "归档计划已变化，请重新预览" });
+    }
+    const items = names.map((name) => {
+      if (!Object.hasOwn(current.skills, name)) {
+        throw new SkillHubError({ code: "E_NOT_FOUND", message: `Skill 不在 catalog 中: ${name}` });
+      }
+      const before = current.skills[name]!.provenance?.status ?? "active";
+      const after: SkillStatus =
+        action === "archive" ? "archived" : before === "archived" ? "active" : before;
+      return { name, before, after };
+    });
+    const changes = items.filter(({ before, after }) => before !== after);
+    if (!dryRun && changes.length) {
+      // Keep old plans invalid even if two archive transitions happen in the same millisecond.
+      const at = new Date(
+        Math.max(Date.now(), (Date.parse(current.updatedAt) || 0) + 1),
+      ).toISOString();
+      const next = { ...current, updatedAt: at, skills: { ...current.skills } };
+      const events = changes.map(({ name, before, after }) => {
+        const entry = next.skills[name]!;
+        const provenance = { ...entry.provenance, status: after };
+        next.skills[name] = { ...entry, provenance };
+        return {
+          at,
+          type: "archive" as const,
+          action,
+          name,
+          hash: entry.hash,
+          provenance,
+          detail: { before, after },
+        };
+      });
+      // Reject link aliases before appending JSONL. A renamed catalog and its history are distinct.
+      const history = await lstat(historyPath).catch((error) => {
+        if (isErrno(error, "ENOENT")) return undefined;
+        throw error;
+      });
+      if (history && (!history.isFile() || history.nlink !== 1)) {
+        throw new SkillHubError({ code: "E_PATH", message: "history 必须是独立的普通文件" });
+      }
+      if (history) {
+        const actualHistory = await realpath(historyPath);
+        if (
+          actualHistory === (await realpath(abs)) ||
+          actualHistory === (await realpath(`${abs}.lock`))
+        ) {
+          throw new SkillHubError({
+            code: "E_CONFIG",
+            message: "catalog 与 history 必须是不同文件",
+          });
+        }
+      }
+      await writeCatalogFile(abs, next);
+      try {
+        await appendHistoryBatch(historyPath, events);
+      } catch (cause) {
+        await writeCatalogFile(abs, current);
+        throw new SkillHubError({
+          code: "E_PATH",
+          message: "无法写入归档 history，catalog 已恢复",
+          cause,
+        });
+      }
+    }
+    return { action, dryRun, planToken, items, changed: changes.length };
+  };
+  return dryRun ? run() : withCatalogLock(abs, run);
 }
 
 export function parseCatalogJson(raw: string, filePath: string): Catalog {
@@ -145,10 +278,15 @@ export async function writeCatalog(filePath: string, catalog: Catalog): Promise<
   });
 }
 
-/** Serialize catalog read-modify-write operations and merge against the latest on-disk value. */
+/**
+ * Serialize read-modify-write using the latest on-disk catalog. afterCommit runs
+ * under the same lock, including when the catalog was unchanged. It cannot roll
+ * back a catalog that has already been written.
+ */
 export async function updateCatalog(
   filePath: string,
   update: (current: Catalog, exists: boolean) => Catalog | Promise<Catalog>,
+  afterCommit?: (catalog: Catalog) => Promise<void>,
 ): Promise<{ previousCatalog: Catalog; catalog: Catalog; existed: boolean }> {
   const abs = resolveAbsolutePath(filePath);
   return withCatalogLock(abs, async () => {
@@ -162,6 +300,7 @@ export async function updateCatalog(
     const current = existed ? await readCatalog(abs) : createEmptyCatalog();
     const catalog = await update(current, existed);
     if (catalog !== current) await writeCatalogFile(abs, catalog, existed);
+    await afterCommit?.(catalog);
     return { previousCatalog: current, catalog, existed };
   });
 }
@@ -249,7 +388,7 @@ function validateCatalog(value: unknown, source: string): Catalog {
   }
   const validScopes = new Set(["user", "workspace", "project"]);
   const validSourceTypes = new Set(["local", "git", "registry", "generated"]);
-  const validStatuses = new Set(["active", "draft", "deprecated"]);
+  const validStatuses = new Set(["active", "draft", "deprecated", "archived"]);
   const seenNames = new Set<string>();
   for (const [key, rawEntry] of Object.entries(obj.skills as Record<string, unknown>)) {
     if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {

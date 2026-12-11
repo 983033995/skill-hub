@@ -1,5 +1,6 @@
 import type { Conflict, ConflictVariant, SkillMeta } from "./types.js";
 import type { SkillScope } from "@skill-hub/shared";
+import { isArchivedSkill } from "./catalog.js";
 
 const SCOPE_RANK: Record<SkillScope, number> = {
   user: 1,
@@ -14,10 +15,12 @@ export function effectiveSkillScope(skill: SkillMeta): SkillScope {
 
 /**
  * 为同名冲突选择一个可解释、可复现的代表项。
- * 更具体的 scope 优先；同 scope 再按 sourceRef/path 与 hash 排序，避免依赖扫描顺序。
+ * 未归档项优先，再比较 scope；同 scope 使用状态与稳定来源排序。
  */
 export function selectPreferredSkill(skills: SkillMeta[]): SkillMeta | undefined {
   return [...skills].sort((a, b) => {
+    const archiveDelta = Number(isArchivedSkill(a)) - Number(isArchivedSkill(b));
+    if (archiveDelta !== 0) return archiveDelta;
     const scopeDelta = SCOPE_RANK[effectiveSkillScope(b)] - SCOPE_RANK[effectiveSkillScope(a)];
     if (scopeDelta !== 0) return scopeDelta;
 
@@ -62,7 +65,7 @@ export function detectConflicts(skills: SkillMeta[]): Conflict[] {
     const variantsMap = new Map<string, Conflict["variants"][number]>();
     for (const s of list) {
       const key = `${s.hash}::${s.path}`;
-      if (variantsMap.has(key)) continue;
+      if (variantsMap.has(key) && !isArchivedSkill(variantsMap.get(key))) continue;
       variantsMap.set(key, toVariant(s));
     }
     const winner = selectPreferredSkill(list);
@@ -72,7 +75,7 @@ export function detectConflicts(skills: SkillMeta[]): Conflict[] {
       variants: [...variantsMap.values()],
       winner: winner ? toVariant(winner) : undefined,
       winnerReason: winner
-        ? `scope 优先级为 project > workspace > user；当前代表项为 ${winnerScope}，同 scope 时按 sourceRef/path 与 hash 确定性排序`
+        ? `未归档项优先；scope 优先级为 project > workspace > user；当前代表项为 ${winnerScope}，同 scope 时按状态、sourceRef/path 与 hash 确定性排序`
         : undefined,
     });
   }
@@ -98,10 +101,12 @@ export function mergeSkillMetas(skills: SkillMeta[]): SkillMeta[] {
       continue;
     }
     const agents = new Set([...(existing.agentsPresent ?? []), ...(s.agentsPresent ?? [])]);
-    existing.agentsPresent = agents.size > 0 ? [...agents].sort() : undefined;
-    if (s.mtimeMs > existing.mtimeMs) {
-      existing.mtimeMs = s.mtimeMs;
-    }
+    const preferred = isArchivedSkill(existing) && !isArchivedSkill(s) ? s : existing;
+    byNameHash.set(key, {
+      ...preferred,
+      agentsPresent: agents.size > 0 ? [...agents].sort() : undefined,
+      mtimeMs: Math.max(existing.mtimeMs, s.mtimeMs),
+    });
   }
 
   return [...byNameHash.values()].sort((a, b) => a.name.localeCompare(b.name));

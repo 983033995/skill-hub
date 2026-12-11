@@ -1,18 +1,15 @@
-import { mkdir, writeFile, lstat, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   appendHistory,
   loadHubConfig,
   resolveHubConfigPaths,
-  catalogToSkillMetas,
-  catalogHash,
-  createEmptyCatalog,
-  readCatalog,
+  isArchivedSkill,
   scanSkills,
   skillMetaToCatalogEntry,
   updateCatalog,
 } from "@skill-hub/core";
-import { createBm25Router } from "@skill-hub/router";
+import { writeActiveBm25Index } from "@skill-hub/router";
 import {
   SkillHubError,
   getDefaultHubHome,
@@ -37,98 +34,72 @@ export async function runIndex(options: {
     : layout.catalog;
   const indexDir = options.indexDir ? resolveAbsolutePath(options.indexDir) : config.index_dir;
 
-  let catalog: Awaited<ReturnType<typeof readCatalog>>;
-  try {
-    catalog = await readCatalog(catalogPath);
-  } catch (err) {
-    const exists = await lstat(catalogPath).catch((e: NodeJS.ErrnoException) => {
-      if (e.code === "ENOENT") return null;
-      throw e;
-    });
-    if (exists) throw err;
-    if (!options.rebuild) {
-      throw new SkillHubError({
-        code: "E_INDEX",
-        message: `catalog 不存在，请先 ingest 或 index --rebuild 从 canonical 扫描: ${catalogPath}`,
-        details: { path: catalogPath },
-      });
-    }
-    catalog = createEmptyCatalog();
-  }
-
-  let skills = catalogToSkillMetas(catalog);
-  if (options.rebuild || skills.length === 0) {
-    {
-      const physicalCanonical = await realpath(config.canonical_dir);
-      const result = await updateCatalog(catalogPath, async (current) => {
-        const issues: Array<{ path: string; message: string }> = [];
-        const refreshedSkills = await scanSkills(config.canonical_dir, {
-          onIssue: (issue) => issues.push(issue),
-          source: config.canonical_dir,
-          provenance: {
-            scope: "user",
-            sourceType: "local",
-            sourceRef: config.canonical_dir,
-          },
+  let meta!: Awaited<ReturnType<typeof writeActiveBm25Index>>;
+  await updateCatalog(
+    catalogPath,
+    async (current, exists) => {
+      if (!exists && !options.rebuild) {
+        throw new SkillHubError({
+          code: "E_INDEX",
+          message: `catalog 不存在，请先 ingest 或 index --rebuild 从 canonical 扫描: ${catalogPath}`,
+          details: { path: catalogPath },
         });
-        if (issues.length)
-          throw new SkillHubError({
-            code: "E_INDEX",
-            message: `canonical 扫描不完整: ${JSON.stringify(issues)}`,
-          });
-        const previousEntries = current.skills;
-        return {
-          version: 1 as const,
-          updatedAt: new Date().toISOString(),
-          skills: Object.fromEntries([
-            ...Object.entries(previousEntries).filter(
-              ([, entry]) =>
-                !isPathInside(entry.path, config.canonical_dir) &&
-                !isPathInside(entry.path, physicalCanonical),
-            ),
-            ...refreshedSkills.map((s) => {
-              const entry = skillMetaToCatalogEntry(s);
-              const previous = previousEntries[s.name];
-              if (previous?.provenance) entry.provenance = { ...previous.provenance };
-              if (previous?.source) entry.source = previous.source;
-              return [s.name, entry];
-            }),
-          ]),
-        };
+      }
+      if (!options.rebuild && Object.keys(current.skills).length) return current;
+
+      const physicalCanonical = await realpath(config.canonical_dir);
+      const issues: Array<{ path: string; message: string }> = [];
+      const refreshedSkills = await scanSkills(config.canonical_dir, {
+        onIssue: (issue) => issues.push(issue),
+        source: config.canonical_dir,
+        provenance: {
+          scope: "user",
+          sourceType: "local",
+          sourceRef: config.canonical_dir,
+        },
       });
-      catalog = result.catalog;
-      skills = catalogToSkillMetas(catalog);
-    }
-  }
-
-  const router = createBm25Router();
-  await router.build(skills);
-
-  await mkdir(indexDir, { recursive: true });
-  const currentCatalogHash = catalogHash(catalog);
-  const artifactPath = path.join(indexDir, "bm25.json");
-  await writeFile(artifactPath, `${JSON.stringify(router.toArtifact(), null, 2)}\n`);
-  const meta = {
-    version: 1 as const,
-    engine: "bm25",
-    builtAt: new Date().toISOString(),
-    skillCount: skills.length,
-    catalogHash: currentCatalogHash,
-    artifact: path.basename(artifactPath),
-    artifactFormat: "skill-hub.bm25.v2",
-  };
-  await writeFile(path.join(indexDir, "index-meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
-  await appendHistory(layout.history, {
-    at: meta.builtAt,
-    type: "index",
-    action: options.rebuild ? "rebuild" : "build",
-    detail: {
-      engine: meta.engine,
-      skillCount: meta.skillCount,
-      catalogHash: meta.catalogHash,
-      artifact: artifactPath,
+      if (issues.length) {
+        throw new SkillHubError({
+          code: "E_INDEX",
+          message: `canonical 扫描不完整: ${JSON.stringify(issues)}`,
+        });
+      }
+      return {
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        skills: Object.fromEntries([
+          ...Object.entries(current.skills).filter(
+            ([, entry]) =>
+              isArchivedSkill(entry) ||
+              (!isPathInside(entry.path, config.canonical_dir) &&
+                !isPathInside(entry.path, physicalCanonical)),
+          ),
+          ...refreshedSkills.map((skill) => {
+            const entry = skillMetaToCatalogEntry(skill);
+            const previous = current.skills[skill.name];
+            if (previous?.provenance) entry.provenance = { ...previous.provenance };
+            if (previous?.source) entry.source = previous.source;
+            return [skill.name, entry];
+          }),
+        ]),
+      };
     },
-  });
+    async (catalog) => {
+      meta = await writeActiveBm25Index(indexDir, catalog);
+      await appendHistory(layout.history, {
+        at: meta.builtAt,
+        type: "index",
+        action: options.rebuild ? "rebuild" : "build",
+        detail: {
+          engine: meta.engine,
+          skillCount: meta.skillCount,
+          catalogHash: meta.catalogHash,
+          artifact: path.join(indexDir, meta.artifact),
+        },
+      });
+    },
+  );
+  const artifactPath = path.join(indexDir, meta.artifact);
 
   const result = {
     ok: true,

@@ -123,6 +123,8 @@ TypeScript `TypeSafeRouterEngine` 实例另提供 `getLastRequestMetrics()`，�
 
 评估命令见 [环境与评估工具说明](../ops/ENVIRONMENT.md)：`pnpm eval:router:jev` 在同一个显式 catalog 上按 required/none/ambiguous 确定性轮询任务，再并列运行本地 BM25 与 Jev；低请求限额改变类别比例，结果仅描述该 draft 子集。`--preview` 用与线上 query 相同的 payload builder 在本地检查请求体，不读取 API Key、不联网、不写线上评估报告；默认只显示汇总，完整查询和候选元数据仅由显式 `--preview-out` 保存为权限受限的本地文件。在线模式只有显式 network/billing/metadata opt-in 后才发出最多 `max-requests` 个 TypeSafe 请求。它固定官方 endpoint，失败不重试；实际 USD 不由 API metrics 直接返回，只能在给出 rates 且 usage 完整时估算。此 runner 不属于默认 CLI route 或 CI。
 
+离线命令 `pnpm eval:router -- <catalog.json> [report.json] [--dataset <path>]` 保留原位置参数和默认合成评测集。自选数据集为版本 1 JSON，`cases` 中每项包含 `id`、`query`、`kind`（required/none/ambiguous）和 `expectedAnyOf`（none 必须为空，其余至少一个 catalog 中的 Skill 名）。输出在原指标基础上新增 `recallAt1`、`recallAt3`（required）和 `noneFalseRecallRate`（none 返回任意候选的比例，兼容 `noneCandidateRate`）；空分母为 null。报告可能含私有查询，只留在本地。不会读取默认用户 catalog，也不会覆盖 catalog 或任何所用数据集。
+
 **实现状态**：Done（Phase 1 BM25 + Phase 3 profile/engine + Phase 4 scope + Jev 可选语义路由）
 
 ---
@@ -154,14 +156,16 @@ skill-hub history [name] [--history <path>] [--limit 50]
 ### 使用观测与上下文预算（P23-01）
 
 ```bash
-skill-hub usage [name] [--log /absolute/usage.jsonl] [--days 7] [--origin cli|mcp|web|library] [--json]
+skill-hub usage [name] [--log /absolute/usage.jsonl] [--days 7] [--origin cli|mcp|web|library] [--adoption [day|week]] [--json]
 skill-hub context-cost [name] [--catalog /absolute/catalog.json] [--max-chars 8000] [--context-window N] [--json]
 ```
 
 - `usage`默认读取`SKILL_HUB_USAGE_LOG`，否则读取状态目录下usage.jsonl；始终只读，未找到显示exists=false/recordedSince=null，不补历史。成功search候选出现、正文首段/续读、附件读取与服务错误按Skill及origin分组，包含最近读取、返回文本大小与启发式估算。可按Skill、最近1到3650天、origin过滤；不传days为当前文件全部。坏行保持部分报告、complete=false与退出3；文件超过32MiB或不是安全普通文件则拒绝读取。actualModelTokens/actualCost为null。
+- `--adoption` 默认按日，也可指定 `day` 或 `week`。JSON 额外返回 `adoptionTrend: {period, timezone: "UTC", buckets}`，文本显示同一组数据。每个桶含 UTC 起始日期 `start`（周桶为周一）和 `top1/top3/matchedReads/directReads/notFound`。沿用 usage 的时间、名称、入口筛选和正文首段口径，只有含有效采纳事件的桶才列出；缺失记录仍为未知。
 - `context-cost`通过既有安全读取逐项提供metadata（name+换行+description）、fullBody（含frontmatter）、initialPage、contentHash，以及显式contextWindow对应的首段估算比例。默认maxChars=8000（1到100000），不是自动探测宿主配置。仅比较文本大小，不读取附件或假定全库注入。未指定窗口为null；正文读取失败保留元数据，全文/首段为null，complete=false且退出3；catalog缺失的扫描回退也标为不完整。报告本身不产生使用事件。
 - 使用`utf8-heuristic-v1`（ASCII/4 + 非ASCII码点×1.5，向上取整），同时报告UTF-16长度、码点数和UTF-8字节；这是粗略估算，不是模型tokenizer或计费结果，不保证误差界。协议封装、工具定义、历史、缓存、重复注入和实际费用不计。metadata合计是逐项估算相加，不能当实际启动开销或实际节省。
 - search/read服务默认仍不写盘。只有进程显式设置`SKILL_HUB_USAGE_LOG`绝对.jsonl路径才追加独立usage日志（非history、非Skill/catalog），不上传query或Skill内容；写失败有stderr告警并保留原调用结果。记录不包含query、描述、正文、附件路径和错误详情。CLI/MCP/Web入口区分来源，但不能识别具体MCP客户端或原生磁盘读取；首段次数不是唯一任务数，服务返回不是模型采用/执行成功回执。MCP参数校验等进入服务前的失败不计。
+- 独立的 `SKILL_HUB_EVAL_CAPTURE=/absolute/capture.jsonl` 默认关闭，显式开启后本地记录查询原文、候选名称和匹配的正文首段读取；绝不写入 usage。只接受权限 0600 的普通文件，拒绝软链/硬链接，最多 32 MiB。core 提供 `clearEvalCapture()` 清空当前配置的评测文件。查询原文仍可能含个人内容；筛选标注后另存 JSON 才能传给离线 evaluator。格式、文件锁与观测边界见 [ADR0015](../adr/0015-opt-in-eval-capture.md)。
 - 库接口：core `estimateContext(text)`、`appendUsage(file,event)`、`readUsageReport({file,days?,origin?,name?,now?})`；router `skillContextCost({name?,catalogPath?,configPath?,maxChars?,contextWindow?})`、`withUsageScope(origin,call,record?)`。估算库接口与CLI同口径；不新增MCP工具。P23-02在下述Web接口复用这些能力。完整记录格式、权限/归档边界见[使用观测手册](../ops/USAGE_AND_CONTEXT.md)及[ADR0012](../adr/0012-local-usage-context-estimates.md)。
 
 `GET /api/usage-overview`：固定当前配置的catalog与usage日志，不接受file/log/catalog路径参数，仅GET。支持`days`（1–3650，省略为当前文件全部）、`origin`（cli/mcp/web/library，省略合并全部）、`q`（name/description子串）、`tag`、`status`（all/read/observed/unobserved）、`sort`（usage-desc/usage-asc/recent/tokens-desc/tokens-asc/name）、`offset`（0–10000000）、`limit`（1–100，默认24）、`max_chars`（1–100000，默认8000）。未知参数和无效筛选返回400，POST返回405。
@@ -399,17 +403,19 @@ CLI：
 ```bash
 skill-hub browse [query] [--offset 0] [--limit 50] [--catalog path] [--json]
 skill-hub files <name> [--path references] [--offset 0] [--limit 50] [--catalog path] [--json]
-skill-hub read <name> [--file SKILL.md] [--offset 0] [--max-chars 20000] [--catalog path] [--json]
+skill-hub read <name> [--file SKILL.md] [--outline | --mode full | --section <slug-or-id>] [--if-none-match <sha256>] [--offset 0] [--max-chars 20000] [--catalog path] [--json]
 skill-hub manifest [--out <path>] [--dry-run | --apply --yes] [--catalog path] [--config path] [--json]
 ```
 
 `read` 默认仅正文写 stdout，续读提示写 stderr；JSON 返回 `{name,path,file,body,offset,nextOffset,totalChars,truncated,hash}`。offset/max_chars 使用 JavaScript UTF-16 字符偏移，续读应使用返回的 nextOffset；跨页检查 hash 不变，变化则重新读取。正文未必移除 frontmatter。每页 1–100000 字符，文件最大 10 MiB；只读 UTF-8 普通文本，拒绝 NUL/非 UTF-8/特殊文件。
 
+`--outline` 返回 `mode: "outline"`、`lead`、`sections`、`coreSections`；`--section` 以大纲中的 slug 或 ID 选择章节，页偏移相对该章节。两种选项只适用于 `SKILL.md`。首段可传 `--if-none-match`，接受有无 `sha256:` 前缀及任意大小写；若与当前文件摘要相同，返回 `notModified: true` 和空正文。默认发现隐藏归档项，库 `skillList({includeArchived: true})` 可显式列出；以确切名称读归档项时 JSON 返回 `warning: "archived"`。库导出 `parseSkillOutline`、`extractSkillSection`、`SkillOutline` 和 `SkillSection`；完整口径见 [ADR0016](../adr/0016-outline-read-and-archive-status.md)。
+
 | MCP Tool    | 参数                             | 返回                                                                                |
 | ----------- | -------------------------------- | ----------------------------------------------------------------------------------- |
 | skill_list  | query?, offset?, limit?          | total、offset、nextOffset、skills（name/description/path/provenance）；名字稳定排序 |
 | skill_files | name, path?, offset?, limit?     | 单层目录 total、nextOffset、files（path/type/size/reason）；异常条目 type=blocked   |
-| skill_read  | name, file?, offset?, max_chars? | 分页文本及当前文件 SHA-256                                                          |
+| skill_read  | name, file?, offset?, max_chars?, mode?, section?, if_none_match? | 分页文本、渐进读取或重验结果及当前文件 SHA-256 |
 | skill_fetch | name, offset?, max_chars?        | 兼容旧元数据/SKILL.md 返回；新增 offset/nextOffset/totalChars，默认50000字符        |
 
 列表每页默认50、最大100。无效类型/非整数/越界分页明确报错；不存在的名称报 E_NOT_FOUND。相对路径不得包含 `..`、`.git`，不得为绝对路径。根 symlink 支持；内部链接须解析到根内，环路/越界被拒绝。files 不递归预读文件内容；图片等二进制可以显示目录项但不能当文本加载。

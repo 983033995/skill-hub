@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -64,6 +64,15 @@ it("attributes initial reads to the latest matching search in the same origin an
     ),
   ).rejects.toMatchObject({ code: "E_NOT_FOUND" });
   await withUsageScope("mcp", () => read("alpha", 0, "private.md"));
+  await withUsageScope("mcp", () =>
+    observeRead("alpha", async () => ({
+      name: "alpha",
+      file: "SKILL.md",
+      offset: 0,
+      body: "",
+      notModified: true,
+    })),
+  );
 
   const raw = await readFile(file, "utf8");
   const events = raw
@@ -71,8 +80,13 @@ it("attributes initial reads to the latest matching search in the same origin an
     .split("\n")
     .map((line) => JSON.parse(line));
   expect(events[3]).toMatchObject({ searchRank: 2, searchAgeMs: 60 });
-  expect(events[7]).toMatchObject({ kind: "attachment", searchRank: 2, searchAgeMs: 60 });
-  for (const event of events.slice(4, 7)) {
+  expect(events[7]).toMatchObject({ kind: "attachment", phase: "initial" });
+  expect(events[8]).toMatchObject({
+    kind: "body",
+    phase: "revalidate",
+    content: { estimatedTokens: 0 },
+  });
+  for (const event of events.slice(4)) {
     expect(event).not.toHaveProperty("searchRank");
     expect(event).not.toHaveProperty("searchAgeMs");
   }
@@ -135,4 +149,74 @@ it("ignores disabled and failed searches; a pending search cannot match an alrea
     errors: 1,
     adoption: { top1: 1, top3: 1, matchedReads: 1, directReads: 1, notFound: 0 },
   });
+});
+
+it("captures query and eligible adoption independently without copying either to usage", async () => {
+  const usage = await usageFile();
+  const capture = path.join(path.dirname(usage), "capture.jsonl");
+  vi.stubEnv("SKILL_HUB_EVAL_CAPTURE", capture);
+  const query = "synthetic private query";
+  const lookup = () =>
+    observeSearch(async () => ({ results: [{ name: "beta" }, { name: "alpha" }] }), query);
+
+  await withUsageScope("mcp", lookup, false);
+  await expect(readFile(capture)).rejects.toMatchObject({ code: "ENOENT" });
+  await withUsageScope("mcp", lookup);
+  await withUsageScope("cli", () => read("alpha"));
+  await withUsageScope("mcp", () => read("alpha", 1));
+  await withUsageScope("mcp", () => read("alpha", 0, "attachments/a.md"));
+  await withUsageScope("mcp", () =>
+    observeRead("alpha", async () => ({
+      name: "alpha",
+      file: "SKILL.md",
+      offset: 0,
+      body: "",
+      notModified: true,
+    })),
+  );
+  await withUsageScope("mcp", () => read("alpha"));
+  const raw = await readFile(capture, "utf8");
+  const lines = raw
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(lines).toEqual([
+    expect.objectContaining({ type: "search", query, candidates: ["beta", "alpha"] }),
+    expect.objectContaining({ type: "adoption", searchId: lines[0].id, name: "alpha", rank: 2 }),
+  ]);
+  expect(raw).not.toMatch(/private body|attachments|mcp/);
+  const usageRaw = await readFile(usage, "utf8");
+  expect(usageRaw).not.toContain(query);
+  expect(usageRaw).not.toContain(lines[0].id);
+
+  vi.stubEnv("SKILL_HUB_USAGE_LOG", "");
+  await withUsageScope("mcp", lookup);
+  await withUsageScope("mcp", () => read("alpha"));
+  expect((await readFile(capture, "utf8")).trim().split("\n")).toHaveLength(4);
+  expect(await readFile(usage, "utf8")).toBe(usageRaw);
+});
+
+it("degrades without revealing query or capture path if the target is a symlink", async () => {
+  const usage = await usageFile();
+  const capture = path.join(path.dirname(usage), "blocked-capture.jsonl");
+  const external = path.join(path.dirname(usage), "existing.jsonl");
+  await writeFile(external, "private fixture\n", { mode: 0o600 });
+  await symlink(external, capture);
+  vi.stubEnv("SKILL_HUB_EVAL_CAPTURE", capture);
+  const warning = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const result = { results: [{ name: "alpha" }] };
+    expect(await observeSearch(async () => result, "sensitive search fixture")).toBe(result);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("E_EVAL_CAPTURE_WRITE"));
+    expect(JSON.stringify(warning.mock.calls)).not.toMatch(
+      /blocked-capture|sensitive search fixture/,
+    );
+    expect(await readFile(external, "utf8")).toBe("private fixture\n");
+    expect(await readUsageReport({ file: usage })).toMatchObject({
+      searchCalls: 1,
+      complete: true,
+    });
+  } finally {
+    warning.mockRestore();
+  }
 });

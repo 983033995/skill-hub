@@ -8,12 +8,22 @@
  * - 同时托管 public/ 下的前端 SPA
  */
 
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+// Resolve the existing workspace build in source checkouts and the bundled npm layout.
+import {
+  findLintSkillDirectories,
+  lintSkills,
+  loadHubConfig,
+  readUsageReport,
+  resolveHubConfigPaths,
+} from "../../../packages/core/dist/index.js";
 import {
   getLlmStatus,
+  loadHubSkills,
+  loadTaxonomy,
   skillAudit,
   skillExplain,
   skillFetch,
@@ -24,13 +34,21 @@ import {
   skillRead,
   skillSearch,
   skillStats,
+  skillStale,
   skillTagSummary,
   skillUsageOverview,
+  tagSkill,
+  withUsageScope,
+  type SkillListResult,
   type UsageSort,
   type UsageOrigin,
 } from "@skill-hub/router";
-import { SKILL_HUB_VERSION, SkillHubError, type SkillScope } from "@skill-hub/shared";
-import { withUsageScope } from "@skill-hub/router";
+import {
+  getDefaultHubHome,
+  SKILL_HUB_VERSION,
+  SkillHubError,
+  type SkillScope,
+} from "@skill-hub/shared";
 
 const DEFAULT_PORT = 4173;
 const DEFAULT_HOST = "127.0.0.1";
@@ -123,11 +141,117 @@ function stringParam(url: URL, key: string): string | undefined {
   return raw === null || raw === "" ? undefined : raw;
 }
 
-async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-  if (req.method !== "GET") {
-    sendJson(res, 405, { ok: false, code: "E_CONFIG", message: "Web 视图只读，仅支持 GET" });
-    return;
+function allowParams(url: URL, keys: string[]): void {
+  for (const key of url.searchParams.keys()) {
+    if (!keys.includes(key)) {
+      throw new SkillHubError({ code: "E_CONFIG", message: `不支持的查询参数: ${key}` });
+    }
   }
+}
+
+function includeArchivedParam(url: URL): boolean {
+  const value = intParam(url, "includeArchived", { min: 0, max: 1 });
+  return value === 1;
+}
+
+type LintItem = Awaited<ReturnType<typeof lintSkills>>["items"][number];
+
+function lintDiagnostic({ name, findings, issue }: LintItem) {
+  // Keep all rule findings; filesystem diagnostics can include absolute paths.
+  return {
+    name,
+    findings,
+    ...(issue && { issue: { code: issue.code, message: "无法完成规范检查" } }),
+  };
+}
+
+async function webLint(name?: string) {
+  const { canonical_dir: skillsDir } = resolveHubConfigPaths(await loadHubConfig());
+  const { skills } = await loadHubSkills({ includeArchived: true, skillsDir });
+  // Invalid manifests can be absent from the catalog but still need diagnostics.
+  const discovered = await findLintSkillDirectories(skillsDir).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return [];
+    },
+  );
+  const names = new Set(skills.map((skill) => skill.name));
+  const paths = new Set(skills.map((skill) => path.resolve(skill.path)));
+  const inventory = [
+    ...skills.map(({ name, path }) => ({ name, path })),
+    ...discovered.filter((entry) => !names.has(entry.name) && !paths.has(path.resolve(entry.path))),
+  ];
+  if (name && !inventory.some((skill) => skill.name === name)) {
+    throw new SkillHubError({ code: "E_NOT_FOUND", message: "Skill 不存在" });
+  }
+  return lintSkills(inventory, { name });
+}
+
+async function withDiagnostics<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof SkillHubError && error.code === "E_NOT_FOUND") throw error;
+    throw new SkillHubError({
+      code: "E_PATH",
+      message: "无法读取本地诊断数据，请检查 Hub 配置和文件权限",
+      cause: error,
+    });
+  }
+}
+
+async function webSkillList(url: URL): Promise<SkillListResult> {
+  allowParams(url, ["query", "tag", "offset", "limit", "includeArchived"]);
+  const query = stringParam(url, "query")?.trim().toLocaleLowerCase();
+  const tag = stringParam(url, "tag")?.trim();
+  const offset = intParam(url, "offset", { min: 0, max: 10485760 }) ?? 0;
+  const limit = intParam(url, "limit", { min: 1, max: 100 }) ?? 50;
+  if (!includeArchivedParam(url)) return skillList({ query, tag, offset, limit });
+  // Wave 2A exposes archive selection in loadHubSkills, before matching and paging.
+  const [{ skills }, taxonomy] = await Promise.all([
+    loadHubSkills({ includeArchived: true }),
+    loadTaxonomy(),
+  ]);
+  const matching = skills
+    .filter(
+      (skill) =>
+        !query || `${skill.name}\n${skill.description}`.toLocaleLowerCase().includes(query),
+    )
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((skill) => ({
+      name: skill.name,
+      description: skill.description,
+      path: skill.path,
+      provenance: skill.provenance,
+      tags: tagSkill(skill, taxonomy),
+    }))
+    .filter((skill) => !tag || skill.tags.some((item) => item.id === tag));
+  const page = matching.slice(offset, offset + limit);
+  return {
+    total: matching.length,
+    offset,
+    nextOffset: offset + page.length < matching.length ? offset + page.length : null,
+    skills: page,
+  };
+}
+
+async function readAdoption(report: Awaited<ReturnType<typeof skillUsageOverview>>) {
+  if (!report.usage.exists || !report.usage.complete) return null;
+  try {
+    const usage = await readUsageReport({
+      file: process.env.SKILL_HUB_USAGE_LOG || path.join(getDefaultHubHome(), "usage.jsonl"),
+      days: report.days ?? undefined,
+      origin: report.origin ?? undefined,
+      now: new Date(report.generatedAt),
+    });
+    return usage.exists && usage.complete ? usage.adoption : null;
+  } catch {
+    // A log can be removed or changed while the view is loading.
+    return null;
+  }
+}
+
+async function handleApi(res: ServerResponse, url: URL): Promise<void> {
   const segments = url.pathname.split("/").filter(Boolean); // e.g. ["api","skills",":name","files"]
   const resource = segments[1];
 
@@ -136,32 +260,59 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     return;
   }
 
+  if (url.pathname === "/api/lint") {
+    allowParams(url, ["name"]);
+    const name = stringParam(url, "name")?.trim() || undefined;
+    const report = await withDiagnostics(() => webLint(name));
+    sendJson(res, 200, { ...report, items: report.items.map(lintDiagnostic) });
+    return;
+  }
+
+  if (url.pathname === "/api/stale") {
+    allowParams(url, ["days"]);
+    const days = intParam(url, "days", { min: 1, max: 3650 });
+    const report = await withDiagnostics(() => skillStale({ days }));
+    sendJson(res, 200, {
+      ...report,
+      nativeCopies: report.nativeCopies.map(({ name, agentId, status, comparison, issue }) => ({
+        name,
+        agentId,
+        status,
+        comparison,
+        issue: issue ? "无法完整检查原生副本" : null,
+      })),
+      lintErrors: report.lintErrors.map(lintDiagnostic),
+    });
+    return;
+  }
+
   if (url.pathname === "/api/usage-overview") {
-    for (const key of url.searchParams.keys()) {
-      if (
-        !["days", "origin", "q", "tag", "status", "sort", "offset", "limit", "max_chars"].includes(
-          key,
-        )
-      ) {
-        throw new SkillHubError({ code: "E_CONFIG", message: `usage-overview参数无效: ${key}` });
-      }
-    }
-    sendJson(
-      res,
-      200,
-      await skillUsageOverview({
-        days: intParam(url, "days", { min: 1, max: 3650 }),
-        origin: stringParam(url, "origin") as UsageOrigin | undefined,
-        query: stringParam(url, "q"),
-        tag: stringParam(url, "tag"),
-        status: stringParam(url, "status") as
-          "all" | "read" | "observed" | "unobserved" | undefined,
-        sort: stringParam(url, "sort") as UsageSort | undefined,
-        offset: intParam(url, "offset", { min: 0, max: 10000000 }),
-        limit: intParam(url, "limit", { min: 1, max: 100 }),
-        maxChars: intParam(url, "max_chars", { min: 1, max: 100000 }),
-      }),
-    );
+    allowParams(url, [
+      "days",
+      "origin",
+      "q",
+      "tag",
+      "status",
+      "sort",
+      "offset",
+      "limit",
+      "max_chars",
+      "includeArchived",
+    ]);
+    const report = await skillUsageOverview({
+      days: intParam(url, "days", { min: 1, max: 3650 }),
+      origin: stringParam(url, "origin") as UsageOrigin | undefined,
+      query: stringParam(url, "q"),
+      tag: stringParam(url, "tag"),
+      status: stringParam(url, "status") as "all" | "read" | "observed" | "unobserved" | undefined,
+      sort: stringParam(url, "sort") as UsageSort | undefined,
+      offset: intParam(url, "offset", { min: 0, max: 10000000 }),
+      limit: intParam(url, "limit", { min: 1, max: 100 }),
+      maxChars: intParam(url, "max_chars", { min: 1, max: 100000 }),
+      includeArchived: includeArchivedParam(url),
+      now: new Date(),
+    });
+    sendJson(res, 200, { ...report, adoption: await readAdoption(report) });
     return;
   }
 
@@ -262,31 +413,33 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     const sub = segments[3];
 
     if (!name) {
-      sendJson(
-        res,
-        200,
-        await skillList({
-          query: stringParam(url, "query"),
-          tag: stringParam(url, "tag"),
-          offset: intParam(url, "offset", { min: 0, max: 10485760 }),
-          limit: intParam(url, "limit", { min: 1, max: 100 }),
-        }),
-      );
+      sendJson(res, 200, await webSkillList(url));
       return;
     }
 
     switch (sub) {
-      case undefined:
-        sendJson(
-          res,
-          200,
-          await skillFetch({
-            name,
-            offset: intParam(url, "offset", { min: 0, max: 10485760 }),
-            maxChars: intParam(url, "max_chars", { min: 1, max: 100000 }),
-          }),
-        );
+      case undefined: {
+        const offset = intParam(url, "offset", { min: 0, max: 10485760 });
+        const maxChars = intParam(url, "max_chars", { min: 1, max: 100000 });
+        try {
+          sendJson(res, 200, await skillFetch({ name, offset, maxChars }));
+        } catch (error) {
+          if (!(error instanceof SkillHubError) || error.code !== "E_NOT_FOUND") throw error;
+          const { skills } = await loadHubSkills({ includeArchived: true });
+          const archived = skills.find(
+            (skill) => skill.name === name.trim() && skill.provenance?.status === "archived",
+          );
+          if (!archived) throw error;
+          // Archived entries support a metadata and lint view without bypassing runtime read guards.
+          sendJson(res, 200, {
+            name: archived.name,
+            description: archived.description,
+            provenance: { scope: archived.provenance?.scope, status: "archived" },
+            tags: tagSkill(archived, await loadTaxonomy()),
+          });
+        }
         return;
+      }
       case "files":
         sendJson(
           res,
@@ -363,11 +516,16 @@ async function serveStatic(res: ServerResponse, pathname: string): Promise<void>
 
 export function createWebServer(): Server {
   return createServer((req, res) => {
+    if (req.method !== "GET") {
+      res.setHeader("allow", "GET");
+      sendJson(res, 405, { ok: false, code: "E_CONFIG", message: "Web 视图只读，仅支持 GET" });
+      return;
+    }
     void withUsageScope("web", async () => {
       const url = new URL(req.url ?? "/", `http://${DEFAULT_HOST}`);
       try {
         if (url.pathname.startsWith("/api/")) {
-          await handleApi(req, res, url);
+          await handleApi(res, url);
         } else {
           await serveStatic(res, decodeURIComponent(url.pathname));
         }

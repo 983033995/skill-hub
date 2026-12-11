@@ -15,11 +15,12 @@ export { suggestSkillNames } from "./suggest.js";
 export { withUsageScope } from "./usage.js";
 export { skillContextCost } from "./context-cost.js";
 export { skillUsageOverview } from "./usage-overview.js";
+export { skillStale } from "./stale.js";
 export type { UsageSort, UsageOrigin } from "./usage-overview.js";
 export { effectiveScope, filterByScope } from "./scope.js";
 export type { ScopeFilter } from "./scope.js";
 export { Bm25Router, createBm25Router } from "./bm25.js";
-export { BM25_ARTIFACT_FILENAME, inspectBm25Index } from "./index-store.js";
+export { BM25_ARTIFACT_FILENAME, inspectBm25Index, writeActiveBm25Index } from "./index-store.js";
 export type { IndexInspection } from "./index-store.js";
 export {
   filterByProfile,
@@ -40,6 +41,8 @@ export type {
   RouterBundle,
 } from "./factory.js";
 export { inspectSkillRead, skillFiles, skillList, skillRead } from "./runtime.js";
+export { buildSkillOutline as parseSkillOutline, extractSkillSection } from "./outline.js";
+export type { SkillOutline, SkillSection } from "./outline.js";
 export type {
   SkillFilesResult,
   SkillListItem,

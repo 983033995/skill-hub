@@ -22,7 +22,6 @@ import { runDoctor } from "./commands/doctor.js";
 import { runInventory } from "./commands/inventory.js";
 import { runInit } from "./commands/init.js";
 import { runIngest } from "./commands/ingest.js";
-import { runIndex } from "./commands/index-cmd.js";
 import { runRoute } from "./commands/route.js";
 import { runSync } from "./commands/sync.js";
 import { runBackup } from "./commands/backup.js";
@@ -37,6 +36,10 @@ import { runAudit } from "./commands/audit.js";
 import { runManifest } from "./commands/manifest.js";
 import { withUsageScope } from "@skill-hub/router";
 import { runContextCost, runUsage } from "./commands/usage.js";
+import { runArchive } from "./commands/archive.js";
+import { runIndex } from "./commands/index-cmd.js";
+import { runLint } from "./commands/lint.js";
+import { runStale } from "./commands/stale.js";
 
 const log = createLogger({ name: "cli" });
 
@@ -64,16 +67,49 @@ async function dispatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
   const { command, json, positionals, flags, config } = parsed;
 
   switch (command) {
+    case "lint": {
+      const failOn = flagString(flags, "fail-on");
+      if (positionals.length > 1 || Object.keys(flags).some((key) => key !== "fail-on") ||
+        (flags["fail-on"] !== undefined && failOn !== "warning" && failOn !== "error")) {
+        throw new SkillHubError({ code: "E_CONFIG", message: "用法: lint [name] [--fail-on warning|error]" });
+      }
+      return runLint({ name: positionals[0], failOn: failOn as "warning" | "error" | undefined, configPath: config, json });
+    }
+    case "stale": {
+      if (positionals.length || Object.keys(flags).some((key) => key !== "days")) {
+        throw new SkillHubError({ code: "E_CONFIG", message: "用法: stale [--days 42]" });
+      }
+      return runStale({ days: parseOptionalIntegerFlag(flags, "days"), configPath: config, json });
+    }
+    case "archive":
+    case "unarchive": {
+      if (!positionals.length || Object.keys(flags).some((key) => !["apply", "yes", "plan-token"].includes(key)) ||
+        (flags["plan-token"] !== undefined && !flagString(flags, "plan-token"))) {
+        throw new SkillHubError({
+          code: "E_CONFIG",
+          message: `用法: ${command} <name...> [--apply --yes --plan-token <token>]`,
+        });
+      }
+      return runArchive({
+        action: command,
+        names: positionals,
+        apply: flagBool(flags, "apply"),
+        yes: flagBool(flags, "yes"),
+        planToken: flagString(flags, "plan-token"),
+        configPath: config,
+        json,
+      });
+    }
     case "usage":
     case "context-cost": {
       const allowed =
         command === "usage"
-          ? ["log", "days", "origin"]
+          ? ["log", "days", "origin", "adoption"]
           : ["catalog", "max-chars", "context-window"];
       if (positionals.length > 1)
         throw new SkillHubError({ code: "E_CONFIG", message: `${command}最多接受一个Skill名称` });
       for (const key of Object.keys(flags)) {
-        if (!allowed.includes(key) || flags[key] === true)
+        if (!allowed.includes(key) || (key !== "adoption" && flags[key] === true))
           throw new SkillHubError({ code: "E_CONFIG", message: `${command}参数无效: --${key}` });
       }
       return command === "usage"
@@ -83,6 +119,7 @@ async function dispatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
             file: flagString(flags, "log"),
             days: flagString(flags, "days"),
             origin: flagString(flags, "origin"),
+            adoption: flags.adoption,
           })
         : runContextCost({
             json,
@@ -342,6 +379,9 @@ async function dispatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
         file: flagString(flags, "file"),
         offset: parseOptionalIntegerFlag(flags, "offset"),
         maxChars: parseOptionalIntegerFlag(flags, "max-chars"),
+        outline: flagBool(flags, "outline"),
+        section: flagString(flags, "section"),
+        ifNoneMatch: flagString(flags, "if-none-match"),
         catalogPath: flagString(flags, "catalog"),
         configPath: config,
       });
@@ -438,7 +478,7 @@ function printHelp(): void {
     "",
     "命令:",
     "  doctor                 环境自检（只读）",
-    "  usage [name] [--log path] [--days 7|30] [--origin cli|mcp|web|library]  本地观测报告（只读）",
+    "  usage [name] [--log path] [--days 7|30] [--origin cli|mcp|web|library] [--adoption [day|week]]  本地观测报告（只读）",
     "  context-cost [name] [--max-chars 8000] [--context-window N] [--catalog path]  静态上下文粗估（非账单）",
     "  takeover [--include-plugins] [--out report.json]  全目录接管预览（只读）",
     "  install <path|owner/repo> [--skill name,...] [--ref ref] [--overlay-of base] [--apply --yes]",
@@ -457,6 +497,9 @@ function printHelp(): void {
     "  index [--rebuild]      构建可加载 BM25 索引与 freshness 元数据",
     '  route "<query>" [--top-k 5] [--scope user|workspace|project] [--index-dir <dir>]',
     "  audit [name] [--fail-on high|critical|warning|info]  静态安全审计（只读，不执行 Skill）",
+    "  lint [name] [--fail-on warning|error]  只读规范检查；命中门槛退出 2",
+    "  stale [--days 42]      只读长尾、原生副本与规范诊断",
+    "  archive | unarchive <name...> [--apply --yes --plan-token <token>]  归档或恢复；默认预览",
     "  manifest [--out <path>] [--dry-run | --apply --yes]  导出轻量 available_skills 清单",
     "  explain <name>         解释来源、冲突、overlay、投影与历史",
     "  source-report <name> [--catalog path]  单技能本地来源、可读性、副本与更新保护报告（只读，不联网）",

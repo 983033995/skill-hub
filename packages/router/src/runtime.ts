@@ -10,9 +10,15 @@ import { lstat, readdir, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { constants } from "node:fs";
 import type { Catalog, SkillMeta } from "@skill-hub/core";
-import { catalogToSkillMetas, sha256Content } from "@skill-hub/core";
+import { catalogToSkillMetas, isArchivedSkill, sha256Content } from "@skill-hub/core";
 import { SkillHubError, isPathInside } from "@skill-hub/shared";
 import { loadHubSkills } from "./hub-service.js";
+import {
+  buildSkillOutline,
+  extractSkillSection,
+  type SkillOutline,
+  type SkillSection,
+} from "./outline.js";
 import { suggestSkillNames } from "./suggest.js";
 import { loadTaxonomy, tagSkill, type SkillTag } from "./taxonomy.js";
 import { observeRead } from "./usage.js";
@@ -23,6 +29,23 @@ const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_OFFSET = MAX_FILE_BYTES;
 const DEFAULT_READ_MAX_CHARS = 20_000;
 const MAX_READ_MAX_CHARS = 100_000;
+const AUTO_OUTLINE_THRESHOLD = 12_000;
+
+interface ReadOptions {
+  name: string;
+  file?: string;
+  offset?: number;
+  maxChars?: number;
+  catalogPath?: string;
+  configPath?: string;
+  catalog?: Catalog;
+}
+
+interface ProgressiveReadOptions extends ReadOptions {
+  mode?: "full" | "outline";
+  section?: string;
+  ifNoneMatch?: string;
+}
 
 export interface SkillListItem {
   name: string;
@@ -53,7 +76,7 @@ export interface SkillFilesResult {
   }>;
 }
 
-export interface SkillReadResult {
+export interface SkillReadResult extends Partial<SkillOutline> {
   name: string;
   path: string;
   file: string;
@@ -63,6 +86,13 @@ export interface SkillReadResult {
   totalChars: number;
   truncated: boolean;
   hash: string;
+  mode?: "outline";
+  section?: SkillSection;
+  fileTotalChars?: number;
+  notModified?: true;
+  autoOutline?: true;
+  hint?: string;
+  warning?: "archived";
 }
 
 export async function skillList(
@@ -74,6 +104,7 @@ export async function skillList(
     catalogPath?: string;
     configPath?: string;
     taxonomyPath?: string;
+    includeArchived?: boolean;
   } = {},
 ): Promise<SkillListResult> {
   const offset = boundedInteger(options.offset, "offset", 0, MAX_OFFSET);
@@ -82,6 +113,7 @@ export async function skillList(
   const { skills } = await loadHubSkills({
     catalogPath: options.catalogPath,
     configPath: options.configPath,
+    includeArchived: options.includeArchived,
   });
   const taxonomy = await loadTaxonomy({ path: options.taxonomyPath });
   const tagFilter = options.tag?.trim();
@@ -161,47 +193,53 @@ export async function skillFiles(options: {
   };
 }
 
-export async function skillRead(
-  options: Parameters<typeof readSkillContentCore>[0],
-): Promise<SkillReadResult> {
-  return observeRead(options.name, async () => (await readSkillContentCore(options)).result);
+export async function skillRead(options: ProgressiveReadOptions): Promise<SkillReadResult> {
+  return observeRead(
+    options.name,
+    async () => (await readSkillContentCore(options)).result,
+    options,
+  );
 }
 
 /** Internal diagnostic path: returns the exact resolved file path read with the digest, without logging usage. */
 export async function inspectSkillRead(
-  options: Parameters<typeof readSkillContentCore>[0],
+  options: ReadOptions,
 ): Promise<SkillReadResult & { actualPath: string }> {
-  const { result, actualPath } = await readSkillContentCore(options);
+  const { result, actualPath } = await readSkillContentCore({ ...options, mode: "full" });
   return { ...result, actualPath };
 }
 
 async function readSkillContentCore(
-  options: {
-    name: string;
-    file?: string;
-    offset?: number;
-    maxChars?: number;
-    catalogPath?: string;
-    configPath?: string;
-    catalog?: Catalog;
-  },
+  options: ProgressiveReadOptions,
   readLimit = MAX_READ_MAX_CHARS,
 ): Promise<{ result: SkillReadResult; actualPath: string }> {
   const offset = boundedInteger(options.offset, "offset", 0, MAX_OFFSET);
-  const maxChars = boundedInteger(
-    options.maxChars,
-    "maxChars",
-    DEFAULT_READ_MAX_CHARS,
-    readLimit,
-    1,
-  );
+  const { mode, section, ifNoneMatch } = options;
+  if (mode !== undefined && mode !== "full" && mode !== "outline")
+    throw new SkillHubError({ code: "E_CONFIG", message: "mode 必须是 full 或 outline" });
+  if (section !== undefined && typeof section !== "string")
+    throw new SkillHubError({ code: "E_CONFIG", message: "section 必须是字符串" });
+  if (ifNoneMatch !== undefined && typeof ifNoneMatch !== "string")
+    throw new SkillHubError({ code: "E_CONFIG", message: "ifNoneMatch 必须是字符串" });
+  if (mode === "outline" && section !== undefined)
+    throw new SkillHubError({ code: "E_CONFIG", message: "mode=outline 与 section 不能同时使用" });
+  if (ifNoneMatch !== undefined && offset > 0)
+    throw new SkillHubError({ code: "E_CONFIG", message: "ifNoneMatch 只适用于 offset=0" });
+  const maxChars =
+    mode === "outline"
+      ? DEFAULT_READ_MAX_CHARS
+      : boundedInteger(options.maxChars, "maxChars", DEFAULT_READ_MAX_CHARS, readLimit, 1);
   const skill = await loadRuntimeSkill(
     options.name,
     options.catalogPath,
     options.configPath,
     options.catalog,
+    true,
   );
   const file = normalizeRelativePath(options.file ?? "SKILL.md", "file", false);
+  const isSkillMd = file.toLowerCase() === "skill.md";
+  if (!isSkillMd && (mode === "outline" || section !== undefined))
+    throw new SkillHubError({ code: "E_CONFIG", message: "outline 和 section 只适用于 SKILL.md" });
   const target = await resolveInsideSkill(skill, file, "文件");
   if (!target.isFile) {
     throw runtimePathError("只能读取普通文件", { file });
@@ -260,25 +298,61 @@ async function readSkillContentCore(
   } finally {
     await handle.close();
   }
-  const body = decodeText(bytes, file);
-  if (offset > body.length)
-    throw new SkillHubError({ code: "E_CONFIG", message: "offset 超过文件长度" });
-  const page = body.slice(offset, offset + maxChars);
-  const nextOffset = offset + page.length < body.length ? offset + page.length : null;
-  return {
-    result: {
-      name: skill.meta.name,
-      path: skill.meta.path,
-      file,
-      body: page,
-      offset,
-      nextOffset,
-      totalChars: body.length,
-      truncated: nextOffset !== null,
-      hash: sha256Content(bytes),
-    },
-    actualPath: target.realPath,
+  const raw = decodeText(bytes, file);
+  const hash = sha256Content(bytes);
+  const result: SkillReadResult = {
+    name: skill.meta.name,
+    path: skill.meta.path,
+    file,
+    body: "",
+    offset: 0,
+    nextOffset: null,
+    totalChars: raw.length,
+    truncated: false,
+    hash,
+    ...(isArchivedSkill(skill.meta) ? { warning: "archived" } : {}),
   };
+  let text = raw;
+  if (section !== undefined) {
+    const { body, ...selected } = extractSkillSection(raw, section);
+    text = body;
+    result.section = selected;
+    result.fileTotalChars = raw.length;
+    result.totalChars = text.length;
+  }
+  if (offset > text.length)
+    throw new SkillHubError({
+      code: "E_CONFIG",
+      message: section === undefined ? "offset 超过文件长度" : "offset 超过章节长度",
+    });
+
+  const autoOutline =
+    process.env.SKILL_HUB_READ_POLICY === "auto-outline" &&
+    isSkillMd &&
+    mode === undefined &&
+    section === undefined &&
+    options.offset === undefined &&
+    ifNoneMatch === undefined &&
+    raw.length > AUTO_OUTLINE_THRESHOLD;
+  if (ifNoneMatch?.toLowerCase().replace(/^sha256:/, "") === hash.slice(7)) {
+    result.notModified = true;
+  } else if (mode === "outline" || autoOutline) {
+    result.mode = "outline";
+    Object.assign(result, buildSkillOutline(raw));
+    if (autoOutline) {
+      result.autoOutline = true;
+      result.hint = 'Large SKILL.md: use section with a slug or id, or mode="full" for paged text.';
+    }
+  } else {
+    result.offset = offset;
+    result.body = text.slice(offset, offset + maxChars);
+    const end = offset + result.body.length;
+    if (end < text.length) {
+      result.nextOffset = end;
+      result.truncated = true;
+    }
+  }
+  return { result, actualPath: target.realPath };
 }
 
 /** Internal inspection path: same file guards, one bounded full read, no usage event. */
@@ -287,8 +361,12 @@ export async function inspectSkillText(options: {
   catalogPath?: string;
   configPath?: string;
 }) {
-  return (await readSkillContentCore({ ...options, maxChars: MAX_FILE_BYTES }, MAX_FILE_BYTES))
-    .result;
+  return (
+    await readSkillContentCore(
+      { ...options, mode: "full", maxChars: MAX_FILE_BYTES },
+      MAX_FILE_BYTES,
+    )
+  ).result;
 }
 
 interface RuntimeSkill {
@@ -302,18 +380,22 @@ async function loadRuntimeSkill(
   catalogPath?: string,
   configPath?: string,
   catalog?: Catalog,
+  includeArchived = false,
 ): Promise<RuntimeSkill> {
   const name = nameInput.trim();
   if (!name) throw new SkillHubError({ code: "E_CONFIG", message: "需要 skill name" });
   const skills = catalog
-    ? catalogToSkillMetas(catalog)
-    : (await loadHubSkills({ catalogPath, configPath })).skills;
+    ? catalogToSkillMetas(catalog, { includeArchived })
+    : (await loadHubSkills({ catalogPath, configPath, includeArchived })).skills;
   const meta = skills.find((skill) => skill.name === name);
   if (!meta) {
     throw new SkillHubError({
       code: "E_NOT_FOUND",
       message: `skill 不存在: ${name}`,
-      details: { name, suggestions: suggestSkillNames(name, skills) },
+      details: {
+        name,
+        suggestions: suggestSkillNames(name, skills.filter((skill) => !isArchivedSkill(skill))),
+      },
     });
   }
   try {

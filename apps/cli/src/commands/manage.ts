@@ -2,6 +2,7 @@ import { lstat, stat } from "node:fs/promises";
 import {
   appendHistoryBatch,
   createEmptyCatalog,
+  isArchivedSkill,
   loadHubConfig,
   manageSkills,
   readCatalog,
@@ -108,11 +109,13 @@ export async function runManage(options: {
     stateDir: layout.home,
     dryRun,
   });
+  let latest = catalog;
   if (!dryRun && result.skills.length) {
     const { catalog: next } = await updateCatalog(
       layout.catalog,
       (current) => upsertSkills(current, result.skills).catalog,
     );
+    latest = next;
     await appendHistoryBatch(
       layout.history,
       result.items
@@ -132,6 +135,11 @@ export async function runManage(options: {
     );
     await runIndex({ json: true, rebuild: false, configPath: options.configPath, quiet: true });
   }
+  result.skills = result.skills.map((skill) =>
+    isArchivedSkill(latest.skills[skill.name])
+      ? { ...skill, provenance: { ...skill.provenance, status: "archived" } }
+      : skill,
+  );
   if (options.json)
     printJson({
       ...result,

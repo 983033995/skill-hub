@@ -12,6 +12,7 @@
     offset: 0,
     tag: null,
     tagSummary: null,
+    includeArchived: false,
     usage: {
       days: "30",
       origin: "mcp",
@@ -154,6 +155,74 @@
   const tagBadges = (tags) =>
     (tags || []).map((t) => `<span class="badge tag">${escapeHtml(t.label)}</span>`).join("");
 
+  const archiveBadge = (provenance) =>
+    provenance?.status === "archived" ? '<span class="badge archived">已归档</span>' : "";
+
+  function lintBadges(item) {
+    if (!item) return '<span class="badge">规范检查未知</span>';
+    const errors =
+      item.findings.filter((finding) => finding.severity === "error").length +
+      Number(Boolean(item.issue));
+    const warnings = item.findings.filter((finding) => finding.severity === "warning").length;
+    return `<span class="badge ${errors ? "lint-error" : ""}">错误 ${errors}</span>
+      <span class="badge ${warnings ? "warn" : ""}">警告 ${warnings}</span>
+      ${item.issue ? '<span class="badge warn">检查不完整</span>' : ""}`;
+  }
+
+  function lintFindings(item) {
+    const rows =
+      item?.findings.map(
+        (finding) =>
+          `<li><span class="badge ${finding.severity === "error" ? "lint-error" : finding.severity === "warning" ? "warn" : ""}">${escapeHtml(finding.code)} · ${escapeHtml(finding.severity)}</span>
+          ${escapeHtml(finding.message)}${finding.line ? `（正文第 ${escapeHtml(finding.line)} 行）` : ""}
+          ${finding.target || finding.relatedName ? `<code>${escapeHtml(finding.target || finding.relatedName)}</code>` : ""}</li>`,
+      ) ?? [];
+    if (item?.issue)
+      rows.push(
+        `<li>${escapeHtml(item.issue.message)} · <code>${escapeHtml(item.issue.code)}</code></li>`,
+      );
+    return rows.length
+      ? `<ul class="lint-findings">${rows.join("")}</ul>`
+      : item
+        ? '<p class="diagnostic-note">未发现规范问题。</p>'
+        : "";
+  }
+
+  let pendingLibraryLint;
+  async function showLibraryLint(container) {
+    if (!container.querySelector("[data-lint-name]")) return;
+    let byName;
+    try {
+      pendingLibraryLint ??= api("/api/lint").finally(() => {
+        pendingLibraryLint = undefined;
+      });
+      const report = await pendingLibraryLint;
+      byName = new Map(report.items.map((item) => [item.name, item]));
+    } catch {
+      // An unavailable lint report must not hide the library or look like a clean scan.
+      byName = new Map();
+    }
+    container.querySelectorAll("[data-lint-name]").forEach((slot) => {
+      slot.innerHTML = lintBadges(byName.get(slot.dataset.lintName));
+    });
+  }
+
+  async function showDetailLint(container, name) {
+    try {
+      const report = await api(`/api/lint?name=${encodeURIComponent(name)}`);
+      const item = report.items[0];
+      container.innerHTML = `<div class="lint-badges">${lintBadges(item)}</div>${lintFindings(item)}`;
+    } catch (error) {
+      container.innerHTML = errorBox(error);
+    }
+  }
+
+  const detailLintPanel =
+    () => `<section class="panel lint-panel" aria-labelledby="detail-lint-title">
+    <h3 id="detail-lint-title">${icon("info")}规范检查 · Lint</h3>
+    <div id="detail-lint" role="status">${loading()}</div>
+  </section>`;
+
   const cardHtml = (s, index) => {
     const number = String((state.query.trim() ? 0 : state.offset) + index + 1).padStart(2, "0");
     return `
@@ -167,6 +236,8 @@
         <div class="card-meta">
           ${tagBadges(s.tags)}
           ${scopeBadge(s.provenance)}
+          ${archiveBadge(s.provenance)}
+          <span class="lint-badges" data-lint-name="${escapeHtml(s.name)}"><span class="badge">规范检查中</span></span>
           ${s.score !== undefined ? `<span class="badge score">${Number(s.score).toFixed(2)}</span>` : ""}
         </div>
       </a>`;
@@ -191,7 +262,10 @@
       <div class="tag-side-hint">规则自动派生<br />可在 ~/.skill-hub/taxonomy.yaml 自定义</div>`;
   }
 
-  async function viewList() {
+  let listRequest = 0;
+  async function viewList(focusId) {
+    const request = ++listRequest;
+    const hash = location.hash;
     setNav("skills");
     const searching = Boolean(state.query.trim());
     document.title = searching
@@ -228,7 +302,10 @@
           }`;
         bindContent = bindClearTag;
       } else {
-        const data = await api(`/api/skills?offset=${state.offset}&limit=${PAGE_SIZE}${tagQ}`);
+        const archiveQ = state.includeArchived ? "&includeArchived=1" : "";
+        const data = await api(
+          `/api/skills?offset=${state.offset}&limit=${PAGE_SIZE}${tagQ}${archiveQ}`,
+        );
         const page = Math.floor(state.offset / PAGE_SIZE) + 1;
         const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
         const active = state.tag ? summary.tags.find((t) => t.id === state.tag) : null;
@@ -237,9 +314,12 @@
             <div>
               <span class="section-kicker">Library index</span>
               <h2>${active ? escapeHtml(active.label) : "全部技能"}</h2>
-              <p class="section-subtitle">共 ${data.total} 项 · 第 ${page} / ${pages} 页</p>
+              <p class="section-subtitle" role="status">共 ${data.total} 项 · 第 ${page} / ${pages} 页</p>
             </div>
-            ${active ? '<div class="section-actions"><button class="btn small" id="clear-tag">清除筛选</button></div>' : ""}
+            <div class="section-actions">
+              <label class="archive-toggle"><input type="checkbox" id="include-archived"${state.includeArchived ? " checked" : ""} />显示已归档</label>
+              ${active ? '<button class="btn small" id="clear-tag">清除筛选</button>' : ""}
+            </div>
           </div>
           ${
             data.skills.length
@@ -252,6 +332,11 @@
             <button class="btn" id="pg-next" ${data.nextOffset === null ? "disabled" : ""}>下一页${icon("arrowUpRight")}</button>
           </div>`;
         bindContent = () => {
+          document.getElementById("include-archived").onchange = (event) => {
+            state.includeArchived = event.currentTarget.checked;
+            state.offset = 0;
+            viewList("include-archived");
+          };
           document.getElementById("pg-prev").onclick = () => {
             state.offset = Math.max(0, state.offset - PAGE_SIZE);
             viewList();
@@ -284,6 +369,7 @@
           </div>
         </section>`;
 
+      if (request !== listRequest || hash !== location.hash) return;
       app.innerHTML = `
         ${searching ? "" : heroHtml}
         <div class="list-layout">
@@ -298,8 +384,10 @@
         };
       });
       bindContent();
+      if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
+      void showLibraryLint(app.querySelector(".list-main"));
     } catch (err) {
-      app.innerHTML = errorBox(err);
+      if (request === listRequest && hash === location.hash) app.innerHTML = errorBox(err);
     }
   }
 
@@ -328,6 +416,116 @@
       )
       .join("");
 
+  function adoptionCard(adoption) {
+    return `<section class="diagnostic-section" aria-labelledby="adoption-title">
+      <div class="section-title"><div>
+        <span class="section-kicker">Usage / Adoption</span>
+        <h2 id="adoption-title">路由采纳概览</h2>
+        <p class="section-subtitle">${adoption ? "按所选时间与来源统计日志，列表筛选不改变这些计数。" : "未知：没有完整可读的使用日志。"}</p>
+      </div></div>
+      <dl class="adoption-metrics">${[
+        ["top1", "Top-1"],
+        ["top3", "Top-3"],
+        ["matchedReads", "已关联"],
+        ["directReads", "直接首读"],
+        ["notFound", "未找到"],
+      ]
+        .map(
+          ([key, label]) =>
+            `<div><dt>${label}</dt><dd>${adoption ? fmtCount(adoption[key]) : "未知"}</dd></div>`,
+        )
+        .join("")}</dl>
+      <p class="diagnostic-note">Top-1 包含在 Top-3 内。关联表示正文首读匹配了近期搜索候选，无法确认模型是否实际采用。</p>
+    </section>`;
+  }
+
+  const skillLink = (name) =>
+    `<a class="usage-skill-link" href="#/skill/${encodeURIComponent(name)}">${escapeHtml(name)}</a>`;
+
+  function staleRows(label, rows) {
+    if (!rows.length) return `<p class="diagnostic-note">${label}：无。</p>`;
+    return `<details class="stale-group">
+      <summary>${label} <span class="badge">${rows.length} 项</span></summary>
+      <ul class="stale-rows">${rows
+        .map(
+          (row) => `<li>
+        <div>${skillLink(row.name)} <span class="badge">首读 ${fmtCount(row.initialBodyReads)} 次</span></div>
+        ${
+          /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(row.name)
+            ? `<div class="stale-command">
+          <input type="text" readonly value="skill-hub archive ${escapeHtml(row.name)}" aria-label="${escapeHtml(row.name)} 的归档预览命令" />
+          <button type="button" class="btn small" data-copy-command aria-label="复制 ${escapeHtml(row.name)} 的归档预览命令">复制</button>
+        </div>`
+            : ""
+        }
+      </li>`,
+        )
+        .join("")}</ul>
+    </details>`;
+  }
+
+  async function showStale(container) {
+    const unknownReasons = {
+      disabled: "未启用使用记录",
+      missing: "使用日志不存在",
+      incomplete: "使用日志不完整",
+      unreadable: "使用日志不可读",
+    };
+    try {
+      const report = await api("/api/stale");
+      const known = report.usage.status === "known";
+      const longTail = known
+        ? staleRows("未观测到正文首读", report.neverRead.items ?? []) +
+          staleRows(
+            "仅观测到一次正文首读",
+            (report.rarelyRead.items ?? []).filter((row) => row.initialBodyReads === 1),
+          )
+        : `<p class="usage-notice" role="status">长尾状态未知：${escapeHtml(unknownReasons[report.usage.reason] || "缺少可用数据")}。</p>`;
+      container.innerHTML = `
+        <p class="diagnostic-note">近 ${fmtCount(report.days)} 天 · 所有来源 · 检查 ${fmtCount(report.inspectedSkills)} 项未归档技能。原生磁盘读取不在使用日志中。</p>
+        ${longTail}
+        <p class="diagnostic-note">归档命令仅生成 CLI 预览；复制后可在终端手动查看，页面不会执行命令。</p>
+        <p class="diagnostic-note diagnostic-feedback" role="status"></p>
+        <details class="stale-group"><summary>原生副本 ${fmtCount(report.nativeCopies.length)} 项 · 规范错误 ${fmtCount(report.lintErrors.length)} 项</summary>
+          ${
+            report.nativeCopies.length || report.nativeIssues.length
+              ? `<ul class="lint-findings">${[
+                  ...report.nativeCopies.map(
+                    (row) =>
+                      `<li>${skillLink(row.name)} · ${escapeHtml(row.agentId)} · ${escapeHtml(row.comparison)}${row.issue ? ` · ${escapeHtml(row.issue)}` : ""}</li>`,
+                  ),
+                  ...report.nativeIssues.map(
+                    (row) =>
+                      `<li>${skillLink(row.name)} · ${escapeHtml(row.agentId)} · ${escapeHtml(row.code)}</li>`,
+                  ),
+                ].join("")}</ul>`
+              : '<p class="diagnostic-note">未发现额外原生副本。</p>'
+          }
+          ${report.lintErrors.length ? `<ul class="lint-findings">${report.lintErrors.map((item) => `<li>${skillLink(item.name)}${lintFindings(item)}</li>`).join("")}</ul>` : '<p class="diagnostic-note">未发现规范错误。</p>'}
+        </details>`;
+      const feedback = container.querySelector(".diagnostic-feedback");
+      container.querySelectorAll("[data-copy-command]").forEach((button) => {
+        button.onclick = async () => {
+          const input = button.parentElement.querySelector("input");
+          try {
+            await window.navigator.clipboard.writeText(input.value);
+            feedback.textContent = "已复制归档预览命令。";
+          } catch {
+            input.focus();
+            input.select();
+            feedback.textContent = "已选中命令，请使用系统复制快捷键。";
+          }
+        };
+      });
+    } catch (error) {
+      container.innerHTML = `${errorBox(error)}<button type="button" class="btn small stale-retry">重试长尾检查</button>`;
+      container.querySelector(".stale-retry").onclick = () => {
+        container.innerHTML = loading();
+        void showStale(container);
+      };
+    }
+  }
+
   async function viewUsage(focusId) {
     const request = ++usageRequest;
     setNav("usage");
@@ -354,7 +552,7 @@
         warnings.push(
           "未找到使用记录：历史使用情况未知。请先由维护者给需要记录的进程配置 SKILL_HUB_USAGE_LOG；本页不会自动开启记录。",
         );
-      if (!report.usage.complete)
+      else if (!report.usage.complete)
         warnings.push(
           `使用记录不完整${report.usage.errorCode ? `（${report.usage.errorCode}）` : `（${report.usage.issueCount} 条异常记录）`}，次数与占比仅代表可读记录。`,
         );
@@ -438,6 +636,14 @@
           )}</select></label>
           <div class="usage-filter-actions"><button class="btn btn-dark" type="submit">应用筛选</button><button class="btn" type="button" id="usage-reset">重置</button></div>
         </form>
+        ${adoptionCard(report.adoption)}
+        <section class="diagnostic-section" aria-labelledby="stale-title">
+          <div class="section-title"><div>
+            <span class="section-kicker">Usage / Stale</span>
+            <h2 id="stale-title">技能长尾检查</h2>
+          </div></div>
+          <div id="stale-report">${loading()}</div>
+        </section>
         <p class="usage-definition">使用率 = 该 Skill 正文首段次数 ÷ 所选时间与来源内全库正文首段总次数。分类、关键词和状态筛选不改变分母；续读和附件不计入分母。默认 MCP，不混入 Web 人工浏览。</p>
         <div class="section-title usage-results"><div><h2>观测明细</h2><p class="section-subtitle" id="usage-result-count" role="status">筛选 ${report.total} / ${report.catalogTotal} 项 · 全库分母 ${fmtCount(sample)} 次</p></div><span class="badge">未知值始终排后</span></div>
         <div class="table-wrap usage-table-wrap" role="region" aria-label="技能使用率与预算表，可横向滚动" tabindex="0"><table class="table usage-table">
@@ -495,6 +701,7 @@
         }
       };
       if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
+      void showStale(document.getElementById("stale-report"));
     } catch (err) {
       if (request === usageRequest && location.hash === "#/usage")
         app.innerHTML = `${errorBox(err)}<p>若服务仍运行旧版本，请由维护者重启 Web 进程后再打开使用与预算页。</p><button class="btn" id="usage-retry">重试</button>`;
@@ -513,15 +720,35 @@
     real_path: ["warn", "实体路径"],
   };
 
+  let detailRequest = 0;
   async function viewDetail(name) {
+    const request = ++detailRequest;
+    const hash = location.hash;
+    const current = () => request === detailRequest && hash === location.hash;
     setNav("skills");
     document.title = `${name} · skill-hub`;
     app.innerHTML = loading();
     try {
-      const [doc, explain] = await Promise.all([
-        api(`/api/skills/${encodeURIComponent(name)}`),
-        api(`/api/skills/${encodeURIComponent(name)}/explain`),
-      ]);
+      const endpoint = `/api/skills/${encodeURIComponent(name)}`;
+      const doc = await api(endpoint);
+      if (!current()) return;
+      const isArchived = doc.provenance?.status === "archived";
+      const backlink = `<a class="backlink" href="#/">${icon("arrowLeft")}返回技能库</a>`;
+      const header = (scope) => `<header class="detail-head">
+        <div class="eyebrow">Skill / Detail</div>
+        <h1>${escapeHtml(doc.name)}</h1>
+        <p>${escapeHtml(doc.description || "")}</p>
+        <div class="detail-tags">${archiveBadge(doc.provenance)}${tagBadges(doc.tags)}${scopeBadge({ scope })}</div>
+      </header>`;
+      if (isArchived) {
+        app.innerHTML = `${backlink}${header(doc.provenance.scope)}
+          <p class="diagnostic-note">此技能已归档，此处展示元信息与规范检查。</p>
+          ${detailLintPanel()}`;
+        void showDetailLint(document.getElementById("detail-lint"), name);
+        return;
+      }
+      const explain = await api(`${endpoint}/explain`);
+      if (!current()) return;
 
       const agents = (explain.paths?.agents || [])
         .map((a) => {
@@ -562,13 +789,8 @@
         .join("");
 
       app.innerHTML = `
-        <a class="backlink" href="#/">${icon("arrowLeft")}返回技能库</a>
-        <header class="detail-head">
-          <div class="eyebrow">Skill / Detail</div>
-          <h1>${escapeHtml(doc.name)}</h1>
-          <p>${escapeHtml(doc.description || "")}</p>
-          <div class="detail-tags">${tagBadges(doc.tags)}${scopeBadge({ scope: explain.scope })}</div>
-        </header>
+        ${backlink}
+        ${header(explain.scope)}
         <div class="detail-layout">
           <article class="doc" id="doc-body">
             ${renderMarkdown(stripFrontmatter(doc.body))}
@@ -582,6 +804,7 @@
             }
           </article>
           <aside class="side" aria-label="技能诊断信息">
+            ${detailLintPanel()}
             <section class="panel">
               <h3>${icon("info")}元信息</h3>
               <dl class="kv">${metaRows}</dl>
@@ -605,6 +828,7 @@
           </aside>
         </div>`;
 
+      void showDetailLint(document.getElementById("detail-lint"), name);
       const auditButton = document.getElementById("run-audit");
       auditButton.onclick = async () => {
         auditButton.disabled = true;
@@ -678,8 +902,10 @@
       tabButtons.forEach((b) => (b.onclick = () => activate(b.dataset.tab)));
       activate("files");
     } catch (err) {
-      app.innerHTML =
-        `<a class="backlink" href="#/">${icon("arrowLeft")}返回技能库</a>` + errorBox(err);
+      if (current()) {
+        app.innerHTML =
+          `<a class="backlink" href="#/">${icon("arrowLeft")}返回技能库</a>` + errorBox(err);
+      }
     }
   }
 

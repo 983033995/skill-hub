@@ -17,9 +17,13 @@ export type {
 
 export { sha256Content } from "./hash.js";
 export { estimateContext } from "./context-cost.js";
+export { findLintSkillDirectories, lintSkills, readLocalSkillManifest } from "./lint.js";
+export type { SkillLintFinding } from "./lint.js";
 export type { ContextEstimate } from "./context-cost.js";
 export { appendUsage, readUsageReport, resolveUsageLog } from "./usage.js";
 export type { SkillUsageEvent, UsageOrigin } from "./usage.js";
+export { appendEvalAdoption, appendEvalSearch, clearEvalCapture } from "./eval-capture.js";
+export type { EvalSearchRef } from "./eval-capture.js";
 export { hashSkillTree, inspectSkillTree } from "./tree.js";
 export type { SkillTreeEntry } from "./tree.js";
 export { auditSkillTree } from "./audit.js";
@@ -52,17 +56,21 @@ export {
   selectPreferredSkill,
 } from "./conflict.js";
 export {
+  archiveCatalogSkills,
   buildCatalog,
   catalogHash,
   catalogToSkillMetas,
   createEmptyCatalog,
+  isArchivedSkill,
   parseCatalogJson,
   readCatalog,
   skillMetaToCatalogEntry,
+  unarchiveCatalogSkills,
   upsertSkills,
   updateCatalog,
   writeCatalog,
 } from "./catalog.js";
+export type { CatalogArchiveOptions } from "./catalog.js";
 
 export { appendHistory, appendHistoryBatch, historyForSkill, readHistory } from "./history.js";
 export type { SkillHistoryEntry, SkillHistoryType } from "./history.js";

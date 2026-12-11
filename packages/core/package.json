@@ -19,7 +19,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@skill-hub/shared": "workspace:*"
+    "@skill-hub/shared": "workspace:*",
+    "yaml": "^2.9.1"
   },
   "license": "MIT"
 }

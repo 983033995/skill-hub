@@ -59,6 +59,12 @@ export interface PrivacyConfig {
   telemetry: boolean;
 }
 
+export interface McpSkillsConfig {
+  enabled?: boolean;
+  include?: string[];
+  max_list?: number;
+}
+
 /**
  * 运行时配置摘要（对应 `~/.skill-hub/config.yaml`）。
  * 路径字段可为 `~` 形式；使用前应 `expandUserPath` / `resolveAbsolutePath`。
@@ -71,6 +77,8 @@ export interface HubConfig {
   agents: AgentMapping[];
   /** 可选以兼容旧配置；只用于 inventory/ingest，不是同步目标。 */
   sources?: SkillSourceMapping[];
+  /** Opt-in publication over the modern MCP Skills extension. */
+  mcp_skills?: McpSkillsConfig;
   router: RouterConfig;
   sync: SyncConfig;
   privacy: PrivacyConfig;

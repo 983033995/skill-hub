@@ -4,10 +4,27 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildCatalog, scanSkills, writeCatalog } from "@skill-hub/core";
 import { SkillHubError } from "@skill-hub/shared";
-import { loadHubSkills, skillFetch } from "./hub-service.js";
+import { loadHubSkills, skillAudit, skillExplain, skillFetch, skillPaths } from "./hub-service.js";
 import { skillFiles, skillList, skillRead } from "./runtime.js";
 
 describe("Hub runtime progressive reads", () => {
+  it("suggests the registered name without substituting it in exact-name services", async () => {
+    const fixture = await createRuntimeFixture();
+    const configPath = path.join(fixture.root, "config.yaml");
+    await writeFile(configPath, "agents: []\n");
+    const options = { name: "runtiem-skill", catalogPath: fixture.catalogPath, configPath };
+    for (const lookup of [skillRead, skillFiles, skillFetch, skillAudit, skillPaths, skillExplain]) {
+      await expect(lookup(options)).rejects.toMatchObject({
+        code: "E_NOT_FOUND",
+        details: { name: options.name, suggestions: ["runtime-skill"] },
+      });
+    }
+    await expect(skillFetch({ ...options, name: "unknown" })).rejects.toMatchObject({
+      code: "E_NOT_FOUND",
+      details: { suggestions: [] },
+    });
+  });
+
   it("lists, paginates attachments, and resumes a UTF-8 body from a symlinked root", async () => {
     const fixture = await createRuntimeFixture();
 

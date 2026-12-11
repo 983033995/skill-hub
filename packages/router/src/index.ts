@@ -11,6 +11,7 @@ export type {
   RouterEngine,
 } from "./types.js";
 export { tokenize } from "./tokenize.js";
+export { suggestSkillNames } from "./suggest.js";
 export { withUsageScope } from "./usage.js";
 export { skillContextCost } from "./context-cost.js";
 export { skillUsageOverview } from "./usage-overview.js";

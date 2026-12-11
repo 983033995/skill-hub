@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0] - 2026-12-11
+
+### M2 — Progressive Outline Reads, Lint, Archive Lifecycle & Eval Capture
+
+- Modularize `packages/core/src/managed.ts` into 11 focused submodules and `packages/router/src/hub-service.ts` into 7 submodules with zero public API change; upgrade `frontmatter.ts` to strict `yaml@2.9.1` parsing with prototype-pollution protection and controlled single-line `description` legacy fallback (`strictYaml: false`).
+- Add `mode=outline`, section-scoped UTF-16 `section` paging, `metadata["skill-hub-core"]` inlining, opt-in `SKILL_HUB_READ_POLICY=auto-outline` (off by default), and case-insensitive `if_none_match` SHA-256 revalidation to `skill_read` and `skill-hub read`; isolate `outline`, `section`, and `revalidate` usage metrics from the `initialBodyReads` denominator and narrow search-to-read adoption tracking to initial body reads only.
+- Add read-only `skill-hub lint` (L001–L008), read-only `skill-hub stale`, and full-pipeline `archived` Skill status across `catalog`, `conflict`, `managed`, `ingest`, `sync`, `index-cmd`, `index-store`, `runtime`, `context-cost`, and `usage-overview`, with write-locked `planToken`-confirmed `archive` / `unarchive` commands that never delete or move disk directories.
+- Add `usage --adoption` UTC daily/weekly trends, opt-in isolated `SKILL_HUB_EVAL_CAPTURE` logging (ADR 0015), `eval-router.mjs --dataset`, and ADR 0016; expand read-only Web UI (`apps/web`) with `/api/lint`, `/api/stale`, `?includeArchived=1`, `adoption` summary, and top-level non-GET `405` enforcement.
+
+### M1 — Hardening & Adoption Baseline
+
+- Isolate per-Skill static audit failures: out-of-root symlinks and unreadable entries emit `external-link` findings with `complete=false` without opening external targets, and `skillAudit` uses `Promise.allSettled` with `summary.incomplete`.
+- Add `suggestSkillNames` (`E_NOT_FOUND` `details.suggestions` + MCP error message hints) without silently substituting another Skill.
+- Track bounded per-origin search-to-read `searchRank` / `searchAgeMs` in opt-in `usage.jsonl` (`version: 1`) and enforce README pinned package version parity in `scripts/check-docs.mjs`.
+
 ## 0.2.3 (2026-12-08)
 
 - Add opt-in local BM25 keywords (`SKILL_HUB_BM25_KEYWORDS`) for task descriptions in another language without editing installed Skills or rebuilding their catalog, forward the variable in `scripts/opencode-hub.mjs`, build BM25 indexes atomically, and report actual keyword usage cleanly without leaking private terms into exportable artifacts.

@@ -1,6 +1,6 @@
 # Current status
 
-Updated: 2026-12-08 · Version: 0.2.3 prepared for npm via GitHub Actions OIDC
+Updated: 2026-12-11 · Version: 0.3.0 prepared for npm via GitHub Actions OIDC
 
 The [2026-10-26 completion review](COMPLETION_REVIEW_20261026.md) records the source/test/documentation audit and remaining acceptance gaps.
 
@@ -19,6 +19,10 @@ This page is the current overview. Older Phase documents record development hist
 - Optional Jev Choice routing and generic model-provider/status infrastructure.
 - Opt-in OpenCode isolated launch profile and acceptance scripts.
 - Opt-in three-tool MCP runtime (`SKILL_HUB_MCP_MODE=runtime`), retaining default full compatibility. Offline protocol-size and explicit-model OpenCode comparison scripts; see [minimal runtime and evidence](../ops/MINIMAL_RUNTIME.md).
+- Per-Skill static audit isolation (`external-link` + `summary.incomplete` via `Promise.allSettled`) and bounded Top-3 `suggestSkillNames` hints on `E_NOT_FOUND` without silent substitution.
+- Strict `yaml` frontmatter parsing (`strictYaml` indicator), `skill-hub lint` (L001–L008), `skill-hub stale`, and full-pipeline `archived` Skill lifecycle (`archive` / `unarchive` with catalog lock + `planToken`, preserving disk directories).
+- Progressive `skill_read` / CLI `read` `mode=outline`, section-scoped `section` paging, `if_none_match` revalidation, opt-in `SKILL_HUB_READ_POLICY=auto-outline` (off by default), and `usage` adoption tracking (`--adoption`, opt-in `SKILL_HUB_EVAL_CAPTURE`, ADR 0015/0016).
+- Read-only Web `/api/lint`, `/api/stale`, `?includeArchived=1`, `adoption` overview, and entry-level non-GET `405` guard.
 
 ## Host verification recorded before publication
 
@@ -43,7 +47,8 @@ Current local evidence also includes [50-task draft recall evaluation and Native
 - `hybrid` currently reports BM25 degradation; generic chat/embed providers are not automatically consumed by routing.
 - Jev supports at most 254 Skill candidates in this adapter plus no-match; larger pools fall back to BM25. It sends queries/metadata remotely only when requested.
 - Static audit is a bounded heuristic scan. `complete=false` and warnings need review; an audit does not authorize execution.
-- The Web viewer is local, read-only, unauthenticated and uses a Markdown CDN with plain-text fallback.
+- The Web viewer is local, read-only, unauthenticated and uses a Markdown CDN with plain-text fallback. Desktop/375px interactive browser re-verification of the M2 Web panels in Ego Lite remains pending.
+- Catalogs containing `status: "archived"` entries require v0.3.0+ (`0.2.x` rejects `archived` with `E_PARSE`); `auto-outline` and `SKILL_HUB_EVAL_CAPTURE` remain off by default.
 - Usage is service-call observation, not unique tasks, execution or model adoption. Missing history is unknown; native host reads are invisible. Context tokens use a documented heuristic, not model tokenizers; actual model tokens/cost remain null. The Web usage/budget view adds fixed-denominator usage-rate sorting, time/source/category/status/text filters and global pagination. Existing Web processes need a restart to load the new API.
 - Windows deployment, background updates, a standalone fork-copy command, automated overlay merge/dangling-base scan, and bulk cross-machine managed-lock relocation are not complete. Single-Skill same-content source migration is supported; it does not upgrade content or rewrite overlay relationships. Managed install/adopt can pin Git commits, record `overlayOf`, and rollback one Skill from a new source-lock snapshot. See the unified management guide.
 
